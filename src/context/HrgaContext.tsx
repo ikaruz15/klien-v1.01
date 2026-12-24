@@ -49,8 +49,10 @@ import {
   getSafeLogoSrc,
   loadCachedBranding,
   resolveAppName,
+  resolveLogoUrl,
   resolveOrgName,
   saveCachedBranding,
+  updateFavicon,
 } from '../utils/branding';
 import {
   loadPersistedUiState,
@@ -354,12 +356,14 @@ export function HrgaProvider({ children }: { children: ReactNode }) {
     [isCloudMode, notify, session?.user]
   );
 
-  // Keep browser tab title synced with dynamic branding
+  // Keep browser tab title and favicon synced with dynamic branding (including pre-login)
   useEffect(() => {
     const appName = resolveAppName(db.settings);
     const orgName = resolveOrgName(db.settings);
+    const logoUrl = resolveLogoUrl(db.settings);
     document.title = orgName ? `${appName} — ${orgName}` : appName;
-  }, [db.settings.appName, db.settings.organizationName]);
+    updateFavicon(logoUrl, appName);
+  }, [db.settings.appName, db.settings.organizationName, db.settings.logoUrl]);
 
   // Initial cloud fetch + Realtime live sync across HP & laptop
   useEffect(() => {
