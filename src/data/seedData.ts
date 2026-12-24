@@ -25,6 +25,7 @@ export function createEmptyDatabase(): HrgaDatabase {
     vehicleAuditLogs: [],
     systemAuditLogs: [],
     settings: {
+      appName: 'HRGA Ops',
       organizationName: 'Operasional HRGA',
       reminderDaysStnk: 30,
       reminderDaysSpareKey: 30,
@@ -974,6 +975,7 @@ export function createSeedDatabase(): HrgaDatabase {
     vehicleAuditLogs: [],
     systemAuditLogs: [],
     settings: {
+      appName: 'HRGA Ops',
       organizationName: 'PT Nusantara Logistik Mandiri',
       reminderDaysStnk: 30,
       reminderDaysSpareKey: 30,

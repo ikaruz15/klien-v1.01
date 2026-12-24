@@ -28,6 +28,7 @@ import {
 } from '../../utils/placement';
 import { AvailabilityBadge, SpareKeyBadge } from '../ui/UnitBadges';
 import { StatusBadge } from '../ui/StatusBadge';
+import { resolveAppName, resolveLogoUrl, resolveOrgName } from '../../utils/branding';
 
 type GeneralTimelineFilter = 'all' | 'loan' | 'inspection' | 'key';
 type ServiceDocFilter = 'all' | ServiceDocumentStatus | 'Budget Pajak';
@@ -347,20 +348,29 @@ export function VehicleControlCardModal({
         {/* Header */}
         <div className="px-5 py-4 border-b border-slate-200 flex flex-col gap-3 bg-white shrink-0">
           <div className="flex items-start justify-between gap-3">
-            <div className="min-w-0">
-              <p className="text-xs text-slate-500">
-                {mode === 'general'
-                  ? 'Control Card Umum · Identitas Legal & Operasional'
-                  : 'Control Card History Servis & PP · Biaya, Perawatan & Budget Pajak'}{' '}
-                — {db.settings.organizationName}
-              </p>
-              <h2 className="text-lg font-bold text-slate-900 flex flex-wrap items-center gap-2 mt-0.5">
-                <span className="inline-flex items-center px-2 py-0.5 rounded bg-slate-900 text-white font-mono text-xs font-semibold">
-                  {vehicle.unitCode}
-                </span>
-                <span className="font-mono">{vehicle.plateNumber}</span>
-                <span className="font-medium text-slate-600 text-base">— {vehicle.brandModel}</span>
-              </h2>
+            <div className="flex items-start gap-3 min-w-0">
+              {resolveLogoUrl(db.settings) && (
+                <img
+                  src={resolveLogoUrl(db.settings)}
+                  alt={`Logo ${resolveAppName(db.settings)}`}
+                  className="h-9 w-auto max-w-[110px] object-contain shrink-0 mt-0.5"
+                />
+              )}
+              <div className="min-w-0">
+                <p className="text-xs text-slate-500">
+                  {mode === 'general'
+                    ? 'Control Card Umum · Identitas Legal & Operasional'
+                    : 'Control Card History Servis & PP · Biaya, Perawatan & Budget Pajak'}{' '}
+                  — {resolveAppName(db.settings)} · {resolveOrgName(db.settings)}
+                </p>
+                <h2 className="text-lg font-bold text-slate-900 flex flex-wrap items-center gap-2 mt-0.5">
+                  <span className="inline-flex items-center px-2 py-0.5 rounded bg-slate-900 text-white font-mono text-xs font-semibold">
+                    {vehicle.unitCode}
+                  </span>
+                  <span className="font-mono">{vehicle.plateNumber}</span>
+                  <span className="font-medium text-slate-600 text-base">— {vehicle.brandModel}</span>
+                </h2>
+              </div>
             </div>
 
             <div className="flex items-center gap-2 shrink-0 print-hidden">
@@ -1029,7 +1039,8 @@ export function VehicleControlCardModal({
               ? 'Control Card Umum'
               : 'Control Card History Servis, PP & Pajak'}{' '}
             — {vehicle.unitCode} / {vehicle.plateNumber} · Dicetak dari{' '}
-            {db.settings.organizationName} pada {new Date().toLocaleString('id-ID')}.
+            {resolveAppName(db.settings)} ({resolveOrgName(db.settings)}) pada{' '}
+            {new Date().toLocaleString('id-ID')}.
           </div>
         </div>
       </div>

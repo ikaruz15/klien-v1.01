@@ -29,7 +29,7 @@ interface CachedSignedUrl {
 
 const signedUrlCache = new Map<string, CachedSignedUrl>();
 
-export type MediaFolder = 'fleet-logs' | 'loans' | 'building-tickets';
+export type MediaFolder = 'fleet-logs' | 'loans' | 'building-tickets' | 'branding';
 
 export interface UploadedMediaResult {
   path: string;

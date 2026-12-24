@@ -45,6 +45,14 @@ import { getRoleLabel, isAdminOrDev } from '../utils/permissions';
 import { normalizeLocationToken } from '../utils/placement';
 import { isDemoMode } from '../utils/appConfig';
 import {
+  DEFAULT_APP_NAME,
+  getSafeLogoSrc,
+  loadCachedBranding,
+  resolveAppName,
+  resolveOrgName,
+  saveCachedBranding,
+} from '../utils/branding';
+import {
   loadPersistedUiState,
   savePersistedUiState,
   type ControlCardMode,
@@ -227,10 +235,24 @@ function generateNextUnitCode(vehicles: Vehicle[]): string {
   return `GA-${String(maxNum + 1).padStart(3, '0')}`;
 }
 
+function applyCachedBranding(base: HrgaDatabase): HrgaDatabase {
+  const cached = loadCachedBranding();
+  return {
+    ...base,
+    settings: {
+      ...base.settings,
+      appName: cached.appName || base.settings.appName || DEFAULT_APP_NAME,
+      organizationName: cached.organizationName || base.settings.organizationName,
+      logoUrl: cached.logoUrl ?? base.settings.logoUrl,
+      logoPath: cached.logoPath ?? base.settings.logoPath,
+    },
+  };
+}
+
 export function HrgaProvider({ children }: { children: ReactNode }) {
   const isCloudMode = hrgaService.isCloudEnabled;
   const [db, setDb] = useState<HrgaDatabase>(() =>
-    isCloudMode ? createEmptyDatabase() : hrgaService.loadDatabase()
+    applyCachedBranding(isCloudMode ? createEmptyDatabase() : hrgaService.loadDatabase())
   );
   const dbRef = useRef<HrgaDatabase>(db);
   useEffect(() => {
@@ -332,16 +354,45 @@ export function HrgaProvider({ children }: { children: ReactNode }) {
     [isCloudMode, notify, session?.user]
   );
 
+  // Keep browser tab title synced with dynamic branding
+  useEffect(() => {
+    const appName = resolveAppName(db.settings);
+    const orgName = resolveOrgName(db.settings);
+    document.title = orgName ? `${appName} — ${orgName}` : appName;
+  }, [db.settings.appName, db.settings.organizationName]);
+
   // Initial cloud fetch + Realtime live sync across HP & laptop
   useEffect(() => {
     if (!isCloudMode) return;
     if (!session?.user) {
-      const empty = createEmptyDatabase();
+      const empty = applyCachedBranding(createEmptyDatabase());
       dbRef.current = empty;
       setDb(empty);
       setCloudError(null);
       setCloudLoading(false);
-      return;
+
+      // Try loading public client branding before login (when anon SELECT policy is enabled)
+      let preLoginCancelled = false;
+      void hrgaService.loadPublicBranding().then((branding) => {
+        if (preLoginCancelled || !branding) return;
+        setDb((prev) => {
+          const next = {
+            ...prev,
+            settings: {
+              ...prev.settings,
+              appName: branding.appName ?? prev.settings.appName,
+              organizationName: branding.organizationName ?? prev.settings.organizationName,
+              logoUrl: branding.logoUrl ?? prev.settings.logoUrl,
+              logoPath: branding.logoPath ?? prev.settings.logoPath,
+            },
+          };
+          dbRef.current = next;
+          return next;
+        });
+      });
+      return () => {
+        preLoginCancelled = true;
+      };
     }
 
     let cancelled = false;
@@ -2032,22 +2083,48 @@ export function HrgaProvider({ children }: { children: ReactNode }) {
 
   const updateSettings = useCallback(
     (settings: AppSettings) => {
+      // Only role developer can alter app branding (appName, organizationName, logo)
+      const canEditBranding = role === 'developer';
+      const nextAppName = canEditBranding
+        ? settings.appName?.trim() || DEFAULT_APP_NAME
+        : dbRef.current.settings.appName || DEFAULT_APP_NAME;
+      const nextOrgName = canEditBranding
+        ? settings.organizationName.trim() || dbRef.current.settings.organizationName
+        : dbRef.current.settings.organizationName;
+      const nextLogoPath = canEditBranding
+        ? settings.logoPath?.trim() || undefined
+        : dbRef.current.settings.logoPath;
+      const nextLogoUrl = canEditBranding
+        ? getSafeLogoSrc(settings.logoUrl)
+        : dbRef.current.settings.logoUrl;
+
       // Strip connection/GAS fields so clients (Admin HRGA / Field) can never modify API config
       if (
         persist((prev) => ({
           ...prev,
           settings: {
             ...prev.settings,
-            organizationName: settings.organizationName,
+            appName: nextAppName,
+            organizationName: nextOrgName,
+            logoUrl: nextLogoUrl,
+            logoPath: nextLogoPath,
             reminderDaysStnk: settings.reminderDaysStnk,
             reminderDaysSpareKey: settings.reminderDaysSpareKey,
           },
         }))
       ) {
+        if (canEditBranding) {
+          saveCachedBranding({
+            appName: nextAppName,
+            organizationName: nextOrgName,
+            logoUrl: nextLogoUrl,
+            logoPath: nextLogoPath,
+          });
+        }
         notify('success', 'Pengaturan umum tersimpan');
       }
     },
-    [notify, persist]
+    [notify, persist, role]
   );
 
   const updateDeveloperConnectionSettings = useCallback(

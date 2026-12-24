@@ -18,6 +18,7 @@ import type { NavPage } from '../../types/hrga';
 import { getRoleLabel, getRoleShortLabel, isAdminOrDev, isDeveloper } from '../../utils/permissions';
 import { savePersistedUiState } from '../../utils/sessionState';
 import { isDemoMode } from '../../utils/appConfig';
+import { resolveAppName, resolveLogoUrl, resolveOrgName } from '../../utils/branding';
 
 const NAV_ITEMS: Array<{
   id: NavPage;
@@ -64,6 +65,9 @@ export function AppShell({ children }: AppShellProps) {
 
   const isDev = isDeveloper(role);
   const canApprove = isAdminOrDev(role);
+  const appName = resolveAppName(db.settings);
+  const orgName = resolveOrgName(db.settings);
+  const logoSrc = resolveLogoUrl(db.settings);
 
   const pendingApprovalsCount =
     db.fleetLogs.filter((l) => l.status === 'Menunggu Verifikasi').length +
@@ -129,9 +133,18 @@ export function AppShell({ children }: AppShellProps) {
           <button
             type="button"
             onClick={() => navigate('dashboard')}
-            className="text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 cursor-pointer"
+            className="flex items-center gap-2.5 min-w-0 text-left cursor-pointer"
           >
-            HRGA Ops
+            {logoSrc && (
+              <img
+                src={logoSrc}
+                alt={`Logo ${appName}`}
+                className="h-7 w-7 object-contain rounded shrink-0"
+              />
+            )}
+            <span className="text-lg font-bold tracking-tight text-slate-900 truncate">
+              {appName}
+            </span>
           </button>
         </div>
 
@@ -253,7 +266,7 @@ export function AppShell({ children }: AppShellProps) {
                         : 'Penyimpanan Lokal'}
                 </p>
                 <p className="text-xs text-slate-500 truncate mt-0.5">
-                  {db.settings.organizationName}
+                  {orgName}
                 </p>
               </div>
             </div>
@@ -265,8 +278,15 @@ export function AppShell({ children }: AppShellProps) {
       <div className="flex-1 flex flex-col min-w-0 lg:pl-64">
         <header className="sticky top-0 z-20 h-13 lg:h-14 bg-white border-b border-slate-200 px-4 lg:px-8 flex items-center justify-between gap-4 no-print-on-card">
           <div className="flex items-center gap-3 min-w-0">
-            <span className="lg:hidden text-sm font-bold text-slate-900 whitespace-nowrap shrink-0">
-              HRGA Ops
+            <span className="lg:hidden flex items-center gap-1.5 text-sm font-bold text-slate-900 whitespace-nowrap shrink-0">
+              {logoSrc && (
+                <img
+                  src={logoSrc}
+                  alt={`Logo ${appName}`}
+                  className="h-5 w-5 object-contain rounded shrink-0"
+                />
+              )}
+              <span className="truncate max-w-[140px]">{appName}</span>
             </span>
             <span className="lg:hidden text-slate-300" aria-hidden="true">/</span>
             <h1 className="text-sm lg:text-base font-semibold text-slate-900 truncate">

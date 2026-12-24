@@ -2,9 +2,13 @@ import { useState } from 'react';
 import { AlertCircle, Eye, EyeOff, Loader2, LogIn } from 'lucide-react';
 import { useHrga } from '../../context/HrgaContext';
 import { isSupabaseConfigured } from '../../utils/appConfig';
+import { resolveAppName, resolveLogoUrl, resolveOrgName } from '../../utils/branding';
 
 export function LoginPage() {
   const { db, login } = useHrga();
+  const appName = resolveAppName(db.settings);
+  const orgName = resolveOrgName(db.settings);
+  const logoSrc = resolveLogoUrl(db.settings);
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -37,8 +41,15 @@ export function LoginPage() {
       <div className="w-full max-w-sm space-y-5">
         {/* Brand Header */}
         <div className="text-center space-y-1">
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900">HRGA Ops</h1>
-          <p className="text-sm text-slate-600">{db.settings.organizationName}</p>
+          {logoSrc && (
+            <img
+              src={logoSrc}
+              alt={`Logo ${appName}`}
+              className="h-12 w-auto max-w-[180px] mx-auto object-contain mb-2"
+            />
+          )}
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900">{appName}</h1>
+          <p className="text-sm text-slate-600">{orgName}</p>
           <p className="text-xs text-slate-500">Pemantauan Armada &amp; Bangunan</p>
         </div>
 

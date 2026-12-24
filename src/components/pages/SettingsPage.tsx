@@ -1,20 +1,30 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Archive,
   ArchiveRestore,
+  Image as ImageIcon,
+  Loader2,
   Lock,
   Plus,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react';
 import { useHrga } from '../../context/HrgaContext';
 import { hrgaService } from '../../services/hrgaService';
+import { uploadMediaAttachment, MAX_MEDIA_BYTES } from '../../services/supabaseMediaService';
 import type {
   SpareKeyState,
   Vehicle,
   VehicleAvailabilityStatus,
   VehicleType,
 } from '../../types/hrga';
+import {
+  DEFAULT_APP_NAME,
+  getSafeLogoSrc,
+  resolveAppName,
+  resolveOrgName,
+} from '../../utils/branding';
 import { formatDateId, formatNumberId, getRelativeIsoDate } from '../../utils/format';
 import { isAdminOrDev, isDeveloper } from '../../utils/permissions';
 import { loadPersistedUiState, savePersistedUiState } from '../../utils/sessionState';
@@ -59,6 +69,7 @@ export function SettingsPage() {
   const {
     db,
     role,
+    isCloudMode,
     updateSettings,
     addVehicle,
     deactivateVehicle,
@@ -87,17 +98,28 @@ export function SettingsPage() {
     savePersistedUiState({ settingsTab: tab });
   }, [tab, isDev]);
 
-  // General operational rules state (API/GAS config is strictly isolated inside DeveloperConsolePanel)
-  const [orgName, setOrgName] = useState(db.settings.organizationName);
+  // General operational rules & developer branding state
+  const [appName, setAppName] = useState(resolveAppName(db.settings));
+  const [orgName, setOrgName] = useState(resolveOrgName(db.settings));
+  const [logoUrl, setLogoUrl] = useState(db.settings.logoUrl ?? '');
+  const [logoPath, setLogoPath] = useState(db.settings.logoPath ?? '');
+  const [logoUploading, setLogoUploading] = useState(false);
+  const logoInputRef = useRef<HTMLInputElement | null>(null);
   const [reminderDays, setReminderDays] = useState(db.settings.reminderDaysStnk);
   const [reminderKeyDays, setReminderKeyDays] = useState(db.settings.reminderDaysSpareKey ?? 30);
 
   useEffect(() => {
-    setOrgName(db.settings.organizationName);
+    setAppName(resolveAppName(db.settings));
+    setOrgName(resolveOrgName(db.settings));
+    setLogoUrl(db.settings.logoUrl ?? '');
+    setLogoPath(db.settings.logoPath ?? '');
     setReminderDays(db.settings.reminderDaysStnk);
     setReminderKeyDays(db.settings.reminderDaysSpareKey ?? 30);
   }, [
+    db.settings.appName,
     db.settings.organizationName,
+    db.settings.logoUrl,
+    db.settings.logoPath,
     db.settings.reminderDaysStnk,
     db.settings.reminderDaysSpareKey,
   ]);
@@ -148,15 +170,76 @@ export function SettingsPage() {
   } | null>(null);
   const [vehicleActionReason, setVehicleActionReason] = useState('');
 
+  async function handleLogoFileChange(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !isDev) return;
+
+    const allowed = ['image/jpeg', 'image/png', 'image/webp'];
+    if (!allowed.includes(file.type)) {
+      notify('error', 'Format logo tidak didukung', 'Gunakan gambar JPG, PNG, atau WebP.');
+      return;
+    }
+    if (file.size > MAX_MEDIA_BYTES) {
+      notify('error', 'Ukuran logo terlalu besar', 'Maksimal ukuran file logo adalah 5 MB.');
+      return;
+    }
+
+    setLogoUploading(true);
+    try {
+      if (isCloudMode) {
+        const uploaded = await uploadMediaAttachment({
+          folder: 'branding',
+          recordId: 'app-logo',
+          fileName: file.name,
+          file,
+        });
+        setLogoPath(uploaded.path);
+        setLogoUrl(uploaded.signedUrl);
+        notify('success', 'Logo berhasil diunggah', 'Klik "Simpan Pengaturan" untuk menerapkan ke seluruh aplikasi.');
+      } else {
+        const dataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result ?? ''));
+          reader.onerror = () => reject(new Error('Gagal membaca file gambar.'));
+          reader.readAsDataURL(file);
+        });
+        setLogoPath('');
+        setLogoUrl(dataUrl);
+        notify('success', 'Logo siap disimpan', 'Klik "Simpan Pengaturan" untuk menerapkan perubahan.');
+      }
+    } catch (err) {
+      notify(
+        'error',
+        'Upload logo gagal',
+        err instanceof Error ? err.message : 'Terjadi kesalahan saat mengunggah logo.'
+      );
+    } finally {
+      setLogoUploading(false);
+    }
+  }
+
   function handleSaveGeneral(e: React.FormEvent) {
     e.preventDefault();
-    if (!orgName.trim()) {
-      notify('error', 'Validasi gagal', 'Nama organisasi / perusahaan wajib diisi.');
+    if (isDev && !orgName.trim()) {
+      notify('error', 'Validasi gagal', 'Subjudul / nama perusahaan klien wajib diisi.');
+      return;
+    }
+    const trimmedLogoUrl = logoUrl.trim();
+    if (isDev && trimmedLogoUrl && !getSafeLogoSrc(trimmedLogoUrl)) {
+      notify(
+        'error',
+        'URL logo tidak valid',
+        'Gunakan URL diawali https:// atau http://, atau upload file gambar.'
+      );
       return;
     }
     updateSettings({
       ...db.settings,
-      organizationName: orgName.trim(),
+      appName: isDev ? appName.trim() || DEFAULT_APP_NAME : db.settings.appName,
+      organizationName: isDev ? orgName.trim() : db.settings.organizationName,
+      logoUrl: isDev ? trimmedLogoUrl || undefined : db.settings.logoUrl,
+      logoPath: isDev ? logoPath.trim() || undefined : db.settings.logoPath,
       reminderDaysStnk: Math.max(1, Math.min(365, Number(reminderDays) || 30)),
       reminderDaysSpareKey: Math.max(1, Math.min(365, Number(reminderKeyDays) || 30)),
     });
@@ -322,28 +405,159 @@ export function SettingsPage() {
         >
           <div className="px-5 py-4 border-b border-slate-200">
             <h2 className="text-base font-semibold text-slate-900">
-              Identitas Organisasi &amp; Aturan Pengingat
+              {isDev
+                ? 'Branding Aplikasi, Identitas Klien & Aturan Pengingat'
+                : 'Identitas Organisasi & Aturan Pengingat'}
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Kelola nama perusahaan serta batas hari peringatan jatuh tempo STNK dan audit kunci cadangan.
+              {isDev
+                ? 'Atur nama aplikasi, subjudul perusahaan klien, logo, serta batas hari pengingat operasional.'
+                : 'Lihat identitas perusahaan serta kelola batas hari peringatan jatuh tempo STNK dan audit kunci cadangan.'}
             </p>
           </div>
 
           <div className="p-5 space-y-5">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div className="sm:col-span-2">
-                <label htmlFor="set-org" className="block text-xs font-medium text-slate-700 mb-1.5">
-                  Nama Perusahaan / Unit HRGA
-                </label>
-                <input
-                  id="set-org"
-                  type="text"
-                  value={orgName}
-                  onChange={(e) => setOrgName(e.target.value)}
-                  className="w-full h-10 px-3 rounded-md border border-slate-300 bg-white text-sm text-slate-900"
-                />
-              </div>
+            {isDev ? (
+              <div className="rounded-md border border-slate-200 bg-slate-50/60 p-4 space-y-4">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-700">
+                    Branding Aplikasi (Khusus Developer)
+                  </h3>
+                  <span className="text-[11px] text-slate-500">
+                    Berlaku di Login, Sidebar, Judul Tab &amp; PDF Control Card
+                  </span>
+                </div>
 
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label htmlFor="set-app-name" className="block text-xs font-medium text-slate-700 mb-1.5">
+                      Nama Aplikasi
+                    </label>
+                    <input
+                      id="set-app-name"
+                      type="text"
+                      value={appName}
+                      onChange={(e) => setAppName(e.target.value)}
+                      placeholder={DEFAULT_APP_NAME}
+                      className="w-full h-10 px-3 rounded-md border border-slate-300 bg-white text-sm text-slate-900"
+                    />
+                  </div>
+
+                  <div>
+                    <label htmlFor="set-org" className="block text-xs font-medium text-slate-700 mb-1.5">
+                      Subjudul / Nama Perusahaan Klien
+                    </label>
+                    <input
+                      id="set-org"
+                      type="text"
+                      value={orgName}
+                      onChange={(e) => setOrgName(e.target.value)}
+                      placeholder="Operasional HRGA"
+                      className="w-full h-10 px-3 rounded-md border border-slate-300 bg-white text-sm text-slate-900"
+                    />
+                  </div>
+
+                  <div className="sm:col-span-2 space-y-2">
+                    <label htmlFor="set-logo-url" className="block text-xs font-medium text-slate-700">
+                      Logo (opsional URL atau upload)
+                    </label>
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <input
+                        id="set-logo-url"
+                        type="text"
+                        value={logoPath ? '' : logoUrl}
+                        onChange={(e) => {
+                          setLogoPath('');
+                          setLogoUrl(e.target.value);
+                        }}
+                        placeholder={
+                          logoPath
+                            ? `File terunggah: ${logoPath.split('/').pop()}`
+                            : 'https://contoh.com/logo.png (atau upload file)'
+                        }
+                        className="flex-1 h-10 px-3 rounded-md border border-slate-300 bg-white text-sm text-slate-900 placeholder:text-slate-400"
+                      />
+                      <input
+                        ref={logoInputRef}
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp"
+                        onChange={(e) => void handleLogoFileChange(e)}
+                        className="hidden"
+                      />
+                      <button
+                        type="button"
+                        disabled={logoUploading}
+                        onClick={() => logoInputRef.current?.click()}
+                        className="h-10 px-3.5 inline-flex items-center justify-center gap-1.5 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 whitespace-nowrap disabled:opacity-60 cursor-pointer"
+                      >
+                        {logoUploading ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Upload className="w-3.5 h-3.5" />
+                        )}
+                        {logoUploading ? 'Mengunggah...' : 'Upload Logo'}
+                      </button>
+                    </div>
+
+                    <div className="flex items-center gap-3 pt-1">
+                      <div className="w-12 h-12 rounded-md border border-slate-200 bg-white flex items-center justify-center overflow-hidden shrink-0">
+                        {getSafeLogoSrc(logoUrl) ? (
+                          <img
+                            src={getSafeLogoSrc(logoUrl)}
+                            alt="Pratinjau logo"
+                            className="w-full h-full object-contain p-1"
+                          />
+                        ) : (
+                          <ImageIcon className="w-5 h-5 text-slate-300" />
+                        )}
+                      </div>
+                      <div className="text-[11px] text-slate-500 flex-1 min-w-0">
+                        {logoUrl ? (
+                          <p className="text-slate-700 font-medium truncate">
+                            {logoPath
+                              ? 'Logo tersimpan di Supabase Storage (hrga-media)'
+                              : 'Logo menggunakan URL eksternal / gambar lokal'}
+                          </p>
+                        ) : (
+                          <p>Belum ada logo. Format JPG, PNG, atau WebP (maks. 5 MB).</p>
+                        )}
+                        {isCloudMode && logoPath && (
+                          <p className="text-amber-700 mt-0.5">
+                            Agar logo file tampil sebelum login di HP baru, gunakan URL publik HTTPS atau aktifkan izin baca publik prefix <code>branding/</code> di bucket <code>hrga-media</code>.
+                          </p>
+                        )}
+                      </div>
+                      {(logoUrl || logoPath) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setLogoUrl('');
+                            setLogoPath('');
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-red-200 bg-white hover:bg-red-50 text-xs font-medium text-red-700 cursor-pointer shrink-0"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          Hapus
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="rounded-md border border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-600 flex items-center justify-between gap-3">
+                <div>
+                  <p className="font-semibold text-slate-900">{resolveAppName(db.settings)}</p>
+                  <p className="text-slate-500 mt-0.5">{resolveOrgName(db.settings)}</p>
+                </div>
+                <span className="inline-flex items-center gap-1 text-[11px] text-slate-500">
+                  <Lock className="w-3.5 h-3.5" />
+                  Branding dikelola Developer
+                </span>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
                 <label htmlFor="set-days" className="block text-xs font-medium text-slate-700 mb-1.5">
                   Pengingat Jatuh Tempo STNK
@@ -385,9 +599,11 @@ export function SettingsPage() {
               <span>
                 Status Layanan Data:{' '}
                 <strong className="text-slate-800">
-                  {db.settings.activeAdapter === 'rest'
-                    ? 'Terkoneksi ke Database Cloud (Managed)'
-                    : 'Mode Sandbox Lokal'}
+                  {isCloudMode
+                    ? 'Terhubung ke Supabase Cloud'
+                    : db.settings.activeAdapter === 'rest'
+                      ? 'Terkoneksi ke Database Cloud (Managed)'
+                      : 'Mode Sandbox Lokal'}
                 </strong>
               </span>
               <span className="text-slate-500">
@@ -399,7 +615,8 @@ export function SettingsPage() {
           <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-end">
             <button
               type="submit"
-              className="px-5 py-2 rounded-md bg-blue-800 hover:bg-blue-900 text-sm font-medium text-white cursor-pointer"
+              disabled={logoUploading}
+              className="px-5 py-2 rounded-md bg-blue-800 hover:bg-blue-900 text-sm font-medium text-white disabled:opacity-60 cursor-pointer"
             >
               Simpan Pengaturan
             </button>

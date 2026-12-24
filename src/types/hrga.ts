@@ -261,7 +261,10 @@ export interface BuildingTicket {
 }
 
 export interface AppSettings {
+  appName?: string;
   organizationName: string;
+  logoUrl?: string;
+  logoPath?: string;
   reminderDaysStnk: number;
   reminderDaysSpareKey: number;
   activeAdapter: 'local' | 'rest';

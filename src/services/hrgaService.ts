@@ -45,6 +45,10 @@ export const hrgaService = {
     return supabaseAdapter.loadAll(forceRefreshMedia);
   },
 
+  loadPublicBranding() {
+    return supabaseAdapter.loadPublicBranding();
+  },
+
   syncCloudDiff(prev: HrgaDatabase, next: HrgaDatabase, actorName?: string): Promise<void> {
     return supabaseAdapter.syncDiff(prev, next, actorName);
   },

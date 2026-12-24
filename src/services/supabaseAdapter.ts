@@ -31,6 +31,15 @@ import {
   getSignedMediaUrls,
   uploadMediaAttachment,
 } from './supabaseMediaService';
+import {
+  DEFAULT_APP_NAME,
+  DEFAULT_ORG_NAME,
+  getSafeLogoSrc,
+  isExpiringSignedUrl,
+  loadCachedBranding,
+  saveCachedBranding,
+  type BrandingConfig,
+} from '../utils/branding';
 
 type DbRow = Record<string, unknown>;
 
@@ -760,7 +769,9 @@ export const supabaseAdapter = {
     ]);
 
     // Batch generate / refresh signed URLs for all private hrga-media paths in one round trip
+    const sRow = settingsRows[0];
     const allMediaPaths: Array<string | undefined> = [];
+    if (sRow) allMediaPaths.push(optStr(sRow.logo_path));
     for (const r of fleetLogRows) allMediaPaths.push(optStr(r.photo_path));
     for (const r of loanRows) {
       allMediaPaths.push(optStr(r.out_photo_path));
@@ -773,10 +784,38 @@ export const supabaseAdapter = {
     const signedMap = await getSignedMediaUrls(allMediaPaths, forceRefreshMedia);
 
     const base = createEmptyDatabase();
-    const sRow = settingsRows[0];
+    const cachedBranding = loadCachedBranding();
+    const hasAppNameCol = Boolean(sRow && Object.prototype.hasOwnProperty.call(sRow, 'app_name'));
+    const hasLogoUrlCol = Boolean(sRow && Object.prototype.hasOwnProperty.call(sRow, 'logo_url'));
+    const hasLogoPathCol = Boolean(sRow && Object.prototype.hasOwnProperty.call(sRow, 'logo_path'));
+
+    const resolvedAppName = hasAppNameCol
+      ? optStr(sRow?.app_name)?.trim() || DEFAULT_APP_NAME
+      : cachedBranding.appName || DEFAULT_APP_NAME;
+    const resolvedOrgName = sRow
+      ? optStr(sRow.organization_name)?.trim() || DEFAULT_ORG_NAME
+      : cachedBranding.organizationName || DEFAULT_ORG_NAME;
+    const resolvedLogoPath = hasLogoPathCol
+      ? optStr(sRow?.logo_path)
+      : cachedBranding.logoPath;
+    const signedLogo = resolvedLogoPath ? signedMap.get(resolvedLogoPath) : undefined;
+    const resolvedLogoUrl = hasLogoUrlCol || hasLogoPathCol
+      ? getSafeLogoSrc(signedLogo ?? optStr(sRow?.logo_url))
+      : cachedBranding.logoUrl;
+
+    saveCachedBranding({
+      appName: resolvedAppName,
+      organizationName: resolvedOrgName,
+      logoUrl: resolvedLogoUrl,
+      logoPath: resolvedLogoPath,
+    });
+
     const settings: AppSettings = {
       ...base.settings,
-      organizationName: sRow ? String(sRow.organization_name ?? base.settings.organizationName) : base.settings.organizationName,
+      appName: resolvedAppName,
+      organizationName: resolvedOrgName,
+      logoUrl: resolvedLogoUrl,
+      logoPath: resolvedLogoPath,
       reminderDaysStnk: sRow ? num(sRow.reminder_days_stnk, 30) : 30,
       reminderDaysSpareKey: sRow ? num(sRow.reminder_days_spare_key, 30) : 30,
       activeAdapter: 'local',
@@ -811,21 +850,64 @@ export const supabaseAdapter = {
 
     // 1. Settings
     if (
+      (prev.settings.appName ?? DEFAULT_APP_NAME) !== (next.settings.appName ?? DEFAULT_APP_NAME) ||
       prev.settings.organizationName !== next.settings.organizationName ||
+      (prev.settings.logoUrl ?? '') !== (next.settings.logoUrl ?? '') ||
+      (prev.settings.logoPath ?? '') !== (next.settings.logoPath ?? '') ||
       prev.settings.reminderDaysStnk !== next.settings.reminderDaysStnk ||
       prev.settings.reminderDaysSpareKey !== next.settings.reminderDaysSpareKey
     ) {
-      const { error } = await client.from('app_settings').upsert({
+      const nextAppName = next.settings.appName?.trim() || DEFAULT_APP_NAME;
+      const nextOrgName = next.settings.organizationName?.trim() || DEFAULT_ORG_NAME;
+      const nextLogoPath = nullStr(next.settings.logoPath);
+      const nextLogoUrl = nextLogoPath
+        ? null
+        : isExpiringSignedUrl(next.settings.logoUrl)
+          ? null
+          : nullStr(getSafeLogoSrc(next.settings.logoUrl));
+
+      const basePayload = {
         id: 'default',
-        organization_name: next.settings.organizationName,
+        organization_name: nextOrgName,
         reminder_days_stnk: next.settings.reminderDaysStnk,
         reminder_days_spare_key: next.settings.reminderDaysSpareKey,
         updated_at: new Date().toISOString(),
         updated_by: nullStr(actorName),
+      };
+
+      const { error } = await client.from('app_settings').upsert({
+        ...basePayload,
+        app_name: nextAppName,
+        logo_url: nextLogoUrl,
+        logo_path: nextLogoPath,
       });
+
       if (error) {
-        throw new Error(formatSupabaseError(error, 'Gagal menyimpan pengaturan aplikasi.').message);
+        const missingBrandingCol =
+          error.code === '42703' ||
+          error.code === 'PGRST204' ||
+          /app_name|logo_url|logo_path/i.test(String(error.message ?? ''));
+        if (missingBrandingCol) {
+          // Schema belum menjalankan ALTER TABLE branding — tetap simpan kolom lama agar tidak error
+          const { error: fallbackErr } = await client.from('app_settings').upsert(basePayload);
+          if (fallbackErr) {
+            throw new Error(
+              formatSupabaseError(fallbackErr, 'Gagal menyimpan pengaturan aplikasi.').message
+            );
+          }
+        } else {
+          throw new Error(
+            formatSupabaseError(error, 'Gagal menyimpan pengaturan aplikasi.').message
+          );
+        }
       }
+
+      saveCachedBranding({
+        appName: nextAppName,
+        organizationName: nextOrgName,
+        logoUrl: getSafeLogoSrc(next.settings.logoUrl),
+        logoPath: nextLogoPath ?? undefined,
+      });
     }
 
     const dPlacementLoc = diffById(prev.placementLocations, next.placementLocations);
@@ -913,6 +995,59 @@ export const supabaseAdapter = {
       if (timer) window.clearTimeout(timer);
       void client.removeChannel(channel);
     };
+  },
+
+  /**
+   * Attempts to read public branding before login (succeeds when anon SELECT policy is enabled on app_settings).
+   * Silently returns null if blocked by RLS or offline so login screen keeps cached branding.
+   */
+  async loadPublicBranding(): Promise<Partial<BrandingConfig> | null> {
+    try {
+      const client = requireSupabase();
+      const { data, error } = await client
+        .from('app_settings')
+        .select('app_name, organization_name, logo_url, logo_path')
+        .eq('id', 'default')
+        .maybeSingle();
+
+      if (error) {
+        // Fallback if new branding columns do not exist yet
+        if (error.code === '42703' || error.code === 'PGRST204') {
+          const { data: legacyData, error: legacyErr } = await client
+            .from('app_settings')
+            .select('organization_name')
+            .eq('id', 'default')
+            .maybeSingle();
+          if (legacyErr || !legacyData) return null;
+          const cached = loadCachedBranding();
+          const orgName = optStr(legacyData.organization_name)?.trim() || cached.organizationName;
+          const next = { ...cached, organizationName: orgName };
+          saveCachedBranding(next);
+          return next;
+        }
+        return null;
+      }
+
+      if (!data) return null;
+      const row = data as DbRow;
+      const cached = loadCachedBranding();
+      const appName = optStr(row.app_name)?.trim() || DEFAULT_APP_NAME;
+      const organizationName = optStr(row.organization_name)?.trim() || DEFAULT_ORG_NAME;
+      const logoPath = optStr(row.logo_path);
+      const rawLogoUrl = getSafeLogoSrc(optStr(row.logo_url));
+      const logoUrl = rawLogoUrl ?? (logoPath && logoPath === cached.logoPath ? cached.logoUrl : undefined);
+
+      const resolved: BrandingConfig = {
+        appName,
+        organizationName,
+        logoUrl,
+        logoPath,
+      };
+      saveCachedBranding(resolved);
+      return resolved;
+    } catch {
+      return null;
+    }
   },
 
   /** Refreshes database check / counts for Developer Console. */
