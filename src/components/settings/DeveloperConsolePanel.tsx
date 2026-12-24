@@ -6,6 +6,7 @@ import {
   DatabaseZap,
   Link2,
   Loader2,
+  RefreshCw,
   RotateCcw,
   ShieldAlert,
   Terminal,
@@ -15,6 +16,7 @@ import { useHrga } from '../../context/HrgaContext';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { isDemoMode } from '../../utils/appConfig';
 import { isValidRestEndpoint } from '../../services/authService';
+import { hrgaService } from '../../services/hrgaService';
 
 interface DeveloperConsolePanelProps {
   /** Compact mode when rendered inside Maintenance Overlay over a client session */
@@ -26,6 +28,8 @@ export function DeveloperConsolePanel({ inOverlay = false }: DeveloperConsolePan
     db,
     role,
     devSession,
+    isCloudMode,
+    refreshFromCloud,
     updateDeveloperConnectionSettings,
     runDeveloperApiAction,
     resetSandboxData,
@@ -119,14 +123,110 @@ export function DeveloperConsolePanel({ inOverlay = false }: DeveloperConsolePan
         </span>
       </div>
 
-      {!isValidRestEndpoint(db.settings) && (
+      {!isCloudMode && !isValidRestEndpoint(db.settings) && (
         <div className="bg-amber-50 border border-amber-200 rounded-md px-4 py-3 text-xs text-amber-950">
           <strong>Endpoint GAS belum terhubung.</strong> Aplikasi berjalan dalam mode lokal tanpa mewajibkan <span className="font-mono">VITE_API_ENDPOINT</span>, dan login awal/darurat akun <strong>Developer</strong> tetap aktif sampai URL Google Apps Script dipasang dan diuji.
         </div>
       )}
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        {/* Main API / GAS Config Form */}
+        {isCloudMode ? (
+          <section className="lg:col-span-8 bg-white border border-slate-200 rounded-md overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900">
+                  Koneksi Database Supabase Cloud
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Seluruh data operasional, autentikasi, dan lampiran foto dikelola terpusat oleh Supabase Cloud.
+                </p>
+              </div>
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded border border-emerald-200 bg-emerald-50 text-emerald-800 text-xs font-medium shrink-0">
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                Aktif
+              </span>
+            </div>
+
+            <div className="p-5 space-y-4">
+              <div className="rounded-md border border-emerald-200 bg-emerald-50/70 px-4 py-3 flex items-start gap-2.5 text-xs text-emerald-950">
+                <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+                <div>
+                  <p className="font-semibold">Terhubung ke Supabase Cloud</p>
+                  <p className="mt-0.5 text-emerald-900">
+                    Aplikasi tidak memerlukan input URL Google Apps Script atau <span className="font-mono">VITE_API_ENDPOINT</span>. Sinkronisasi real-time antar perangkat dan keamanan RLS aktif.
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  disabled={busyAction !== null}
+                  onClick={() => {
+                    setBusyAction('ping');
+                    void hrgaService
+                      .pingCloud()
+                      .then((res) => {
+                        setLastActionResult({
+                          ok: res.ok,
+                          title: res.ok ? `Koneksi Supabase Normal (${res.latencyMs} ms)` : 'Uji Koneksi Gagal',
+                          message: res.message,
+                        });
+                      })
+                      .finally(() => setBusyAction(null));
+                  }}
+                  className="inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-800 disabled:opacity-60 cursor-pointer"
+                >
+                  {busyAction === 'ping' ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Link2 className="w-4 h-4" />
+                  )}
+                  Uji Koneksi Supabase
+                </button>
+
+                <button
+                  type="button"
+                  disabled={busyAction !== null}
+                  onClick={() => {
+                    setBusyAction('pull');
+                    setLastActionResult(null);
+                    void refreshFromCloud(true).finally(() => setBusyAction(null));
+                  }}
+                  className="inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-md border border-blue-200 bg-blue-50/50 hover:bg-blue-50 text-xs font-medium text-blue-900 disabled:opacity-60 cursor-pointer"
+                >
+                  {busyAction === 'pull' ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <RefreshCw className="w-4 h-4" />
+                  )}
+                  Sinkronkan Ulang Data
+                </button>
+              </div>
+
+              {lastActionResult && (
+                <div
+                  className={`flex items-start gap-2.5 p-3 rounded-md border text-xs ${
+                    lastActionResult.ok
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                      : 'bg-red-50 border-red-200 text-red-900'
+                  }`}
+                >
+                  {lastActionResult.ok ? (
+                    <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-700" />
+                  ) : (
+                    <XCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-700" />
+                  )}
+                  <div>
+                    <p className="font-semibold">{lastActionResult.title}</p>
+                    <p className="mt-0.5">{lastActionResult.message}</p>
+                  </div>
+                </div>
+              )}
+            </div>
+          </section>
+        ) : (
+        /* Main API / GAS Config Form */
         <form
           onSubmit={handleSaveConfig}
           className="lg:col-span-8 bg-white border border-slate-200 rounded-md overflow-hidden"
@@ -338,17 +438,24 @@ export function DeveloperConsolePanel({ inOverlay = false }: DeveloperConsolePan
             </button>
           </div>
         </form>
+        )}
 
         {/* Sandbox / Production Reset Card (Developer Only) */}
         <aside className="lg:col-span-4 bg-white border border-slate-200 rounded-md p-5 space-y-4">
           <div>
             <h3 className="text-sm font-semibold text-slate-900">
-              {isDemoMode ? 'Data Sandbox & Reset' : 'Data Operasional & Reset'}
+              {isCloudMode
+                ? 'Ringkasan Data Cloud'
+                : isDemoMode
+                  ? 'Data Sandbox & Reset'
+                  : 'Data Operasional & Reset'}
             </h3>
             <p className="text-xs text-slate-600 mt-1 leading-relaxed">
-              {isDemoMode
-                ? 'Pulihkan seluruh database uji coba lokal ke data awal. Tindakan ini dicatat ke Audit Log dengan label DEVELOPER.'
-                : 'Kosongkan seluruh data operasional lokal kembali ke kondisi awal bersih tanpa data contoh. Tindakan ini dicatat ke Audit Log dengan label DEVELOPER.'}
+              {isCloudMode
+                ? 'Jumlah data aktif di Supabase Cloud saat ini. Demi keamanan data produksi klien, pengosongan database tidak dijalankan dari browser.'
+                : isDemoMode
+                  ? 'Pulihkan seluruh database uji coba lokal ke data awal. Tindakan ini dicatat ke Audit Log dengan label DEVELOPER.'
+                  : 'Kosongkan seluruh data operasional lokal kembali ke kondisi awal bersih tanpa data contoh. Tindakan ini dicatat ke Audit Log dengan label DEVELOPER.'}
             </p>
           </div>
 
@@ -360,14 +467,20 @@ export function DeveloperConsolePanel({ inOverlay = false }: DeveloperConsolePan
             <p>Tiket Gedung: {db.buildingTickets.length} tiket</p>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setResetConfirmOpen(true)}
-            className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-md border border-red-300 bg-white hover:bg-red-50 text-xs sm:text-sm font-medium text-red-700 cursor-pointer"
-          >
-            <RotateCcw className="w-4 h-4" />
-            {isDemoMode ? 'Reset Data Sandbox' : 'Kosongkan Data Operasional'}
-          </button>
+          {isCloudMode ? (
+            <p className="text-[11px] text-slate-500 rounded-md border border-slate-200 bg-slate-50 px-3 py-2">
+              Untuk reset atau pembersihan data produksi, gunakan <strong>Supabase Dashboard / SQL Editor</strong> secara langsung.
+            </p>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setResetConfirmOpen(true)}
+              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-md border border-red-300 bg-white hover:bg-red-50 text-xs sm:text-sm font-medium text-red-700 cursor-pointer"
+            >
+              <RotateCcw className="w-4 h-4" />
+              {isDemoMode ? 'Reset Data Sandbox' : 'Kosongkan Data Operasional'}
+            </button>
+          )}
         </aside>
       </div>
 

@@ -81,7 +81,9 @@ export function LoginPage() {
               required
               value={identifier}
               onChange={(e) => setIdentifier(e.target.value)}
-              placeholder={isSupabaseConfigured ? 'idris.ga atau email' : 'Masukkan username'}
+              placeholder={
+                isSupabaseConfigured ? 'Masukkan username atau email' : 'Masukkan username'
+              }
               className="w-full h-11 sm:h-10 px-3 rounded-md border border-slate-300 bg-white text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-800/20 focus:border-blue-800"
             />
           </div>
