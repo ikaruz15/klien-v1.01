@@ -10,6 +10,8 @@ import type {
 } from '../types/hrga';
 import { storageAdapter } from './storageAdapter';
 import { restAdapter } from './restAdapter';
+import { supabaseAdapter } from './supabaseAdapter';
+import { isSupabaseConfigured } from '../utils/appConfig';
 import {
   daysUntil,
   downloadTextFile,
@@ -29,12 +31,30 @@ import {
  * Business service facade separating UI components from persistence & business rules.
  */
 export const hrgaService = {
+  isCloudEnabled: isSupabaseConfigured,
+
   loadDatabase(): HrgaDatabase {
     return storageAdapter.load();
   },
 
   saveDatabase(db: HrgaDatabase): void {
     storageAdapter.save(db);
+  },
+
+  loadCloudDatabase(forceRefreshMedia = false): Promise<HrgaDatabase> {
+    return supabaseAdapter.loadAll(forceRefreshMedia);
+  },
+
+  syncCloudDiff(prev: HrgaDatabase, next: HrgaDatabase, actorName?: string): Promise<void> {
+    return supabaseAdapter.syncDiff(prev, next, actorName);
+  },
+
+  subscribeRealtime(onRemoteChange: () => void): () => void {
+    return supabaseAdapter.subscribeRealtime(onRemoteChange);
+  },
+
+  pingCloud(): Promise<{ ok: boolean; message: string; latencyMs: number }> {
+    return supabaseAdapter.ping();
   },
 
   resetSandbox(): HrgaDatabase {

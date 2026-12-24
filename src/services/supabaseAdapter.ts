@@ -1,0 +1,945 @@
+import type { RealtimeChannel } from '@supabase/supabase-js';
+import type {
+  AppSettings,
+  AssetCategory,
+  BuildingLocation,
+  BuildingTicket,
+  FleetLog,
+  HrgaDatabase,
+  ImportAuditLog,
+  PlacementLocation,
+  PlacementMutationStatus,
+  PlacementStatus,
+  ServiceDocumentStatus,
+  SpareKeyAuditLog,
+  SpareKeyState,
+  SpareKeyStatus,
+  SystemAuditLog,
+  TicketStatus,
+  Vehicle,
+  VehicleAuditLog,
+  VehicleAvailabilityStatus,
+  VehicleLoan,
+  VehiclePlacementMutation,
+  VehicleTaxRecord,
+  VehicleType,
+} from '../types/hrga';
+import { createEmptyDatabase, SEED_VERSION } from '../data/seedData';
+import { formatSupabaseError, requireSupabase } from '../lib/supabaseClient';
+import {
+  clearSignedUrlCache,
+  getSignedMediaUrls,
+  uploadMediaAttachment,
+} from './supabaseMediaService';
+
+type DbRow = Record<string, unknown>;
+
+const mediaPathMemory = new Map<string, string>(); // key: `${table}:${id}:${field}` -> storage path
+
+function optStr(val: unknown): string | undefined {
+  if (val === null || val === undefined || val === '') return undefined;
+  return String(val);
+}
+
+function nullStr(val: unknown): string | null {
+  if (val === null || val === undefined || String(val).trim() === '') return null;
+  return String(val).trim();
+}
+
+function optNum(val: unknown): number | undefined {
+  if (val === null || val === undefined || val === '') return undefined;
+  const n = Number(val);
+  return Number.isFinite(n) ? n : undefined;
+}
+
+function num(val: unknown, fallback = 0): number {
+  const n = Number(val);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+function dateOrNull(val: unknown): string | null {
+  const s = nullStr(val);
+  return s ? s.slice(0, 10) : null;
+}
+
+function isoOrNull(val: unknown): string | null {
+  const s = nullStr(val);
+  return s || null;
+}
+
+function mediaKey(table: string, id: string, field: string): string {
+  return `${table}:${id}:${field}`;
+}
+
+async function resolveOrUploadPhoto(params: {
+  table: 'fleet_logs' | 'vehicle_loans' | 'building_tickets';
+  folder: 'fleet-logs' | 'loans' | 'building-tickets';
+  recordId: string;
+  field: string;
+  value?: string;
+  fileName?: string;
+}): Promise<string | null> {
+  const raw = params.value?.trim() ?? '';
+  if (!raw) {
+    mediaPathMemory.delete(mediaKey(params.table, params.recordId, params.field));
+    return null;
+  }
+
+  if (raw.startsWith('data:')) {
+    const uploaded = await uploadMediaAttachment({
+      folder: params.folder,
+      recordId: params.recordId,
+      fileName: params.fileName || `${params.field}.jpg`,
+      dataUrl: raw,
+    });
+    mediaPathMemory.set(mediaKey(params.table, params.recordId, params.field), uploaded.path);
+    return uploaded.path;
+  }
+
+  // If this value is an active signed URL returned by Supabase Storage, keep its canonical storage path
+  const knownPath = mediaPathMemory.get(mediaKey(params.table, params.recordId, params.field));
+  if (knownPath && /^https?:\/\//i.test(raw)) {
+    return knownPath;
+  }
+
+  // If already a raw storage path (e.g. fleet-logs/...), keep it
+  if (!/^https?:\/\//i.test(raw)) {
+    mediaPathMemory.set(mediaKey(params.table, params.recordId, params.field), raw);
+    return raw;
+  }
+
+  return raw;
+}
+
+// =====================================================================
+// MAPPERS: snake_case (Supabase) <-> camelCase (Frontend)
+// =====================================================================
+
+function vehicleFromRow(r: DbRow): Vehicle {
+  return {
+    id: String(r.id),
+    unitCode: String(r.unit_code ?? ''),
+    plateNumber: String(r.plate_number ?? '-'),
+    oldPlateNumber: optStr(r.old_plate_number),
+    brandModel: String(r.brand_model ?? '-'),
+    type: (String(r.type ?? 'MPV') as VehicleType),
+    bodyType: optStr(r.body_type),
+    year: num(r.year, new Date().getFullYear()),
+    color: optStr(r.color),
+    chassisNumber: optStr(r.chassis_number),
+    engineNumber: optStr(r.engine_number),
+    ownerEntity: optStr(r.owner_entity),
+    assetHolder: optStr(r.asset_holder),
+    bpkbNumber: optStr(r.bpkb_number),
+    bpkbLocation: optStr(r.bpkb_location),
+    karoseriNotes: optStr(r.karoseri_notes),
+    stnkDueDate: String(r.stnk_due_date ?? '').slice(0, 10),
+    plate5YearDueDate: String(r.plate_5year_due_date ?? '').slice(0, 10),
+    lastOdometerKm: num(r.last_odometer_km, 0),
+    availabilityStatus: (String(r.availability_status ?? 'Tersedia di Garasi') as VehicleAvailabilityStatus),
+    spareKeyStatus: (String(r.spare_key_status ?? 'Tersedia di Lemari HRGA') as SpareKeyStatus),
+    spareKeyState: (String(r.spare_key_state ?? 'Ada') as SpareKeyState),
+    spareKeyLocation: String(r.spare_key_location ?? 'Brankas HRGA'),
+    spareKeyLastChecked: optStr(r.spare_key_last_checked)?.slice(0, 10),
+    spareKeyCheckedBy: optStr(r.spare_key_checked_by),
+    assignedUnit: String(r.assigned_unit ?? 'Belum Ditempatkan'),
+    placementStartDate: optStr(r.placement_start_date)?.slice(0, 10),
+    placementStatus: optStr(r.placement_status) as PlacementStatus | undefined,
+    locationNeedsVerification: Boolean(r.location_needs_verification),
+    rawImportedLocation: optStr(r.raw_imported_location),
+    notes: optStr(r.notes),
+    deactivatedAt: optStr(r.deactivated_at),
+    deactivatedBy: optStr(r.deactivated_by),
+    deactivationReason: optStr(r.deactivation_reason),
+  };
+}
+
+function vehicleToRow(v: Vehicle): DbRow {
+  return {
+    id: v.id,
+    unit_code: v.unitCode,
+    plate_number: v.plateNumber,
+    old_plate_number: nullStr(v.oldPlateNumber),
+    brand_model: v.brandModel,
+    type: v.type,
+    body_type: nullStr(v.bodyType),
+    year: v.year,
+    color: nullStr(v.color),
+    chassis_number: nullStr(v.chassisNumber),
+    engine_number: nullStr(v.engineNumber),
+    owner_entity: nullStr(v.ownerEntity),
+    asset_holder: nullStr(v.assetHolder),
+    bpkb_number: nullStr(v.bpkbNumber),
+    bpkb_location: nullStr(v.bpkbLocation),
+    karoseri_notes: nullStr(v.karoseriNotes),
+    stnk_due_date: v.stnkDueDate,
+    plate_5year_due_date: v.plate5YearDueDate,
+    last_odometer_km: num(v.lastOdometerKm, 0),
+    availability_status: v.availabilityStatus,
+    spare_key_status: v.spareKeyStatus,
+    spare_key_state: v.spareKeyState,
+    spare_key_location: v.spareKeyLocation || 'Brankas HRGA',
+    spare_key_last_checked: dateOrNull(v.spareKeyLastChecked),
+    spare_key_checked_by: nullStr(v.spareKeyCheckedBy),
+    assigned_unit: v.assignedUnit || 'Belum Ditempatkan',
+    placement_start_date: dateOrNull(v.placementStartDate),
+    placement_status: v.placementStatus ?? 'Aktif',
+    location_needs_verification: Boolean(v.locationNeedsVerification),
+    raw_imported_location: nullStr(v.rawImportedLocation),
+    notes: nullStr(v.notes),
+    deactivated_at: isoOrNull(v.deactivatedAt),
+    deactivated_by: nullStr(v.deactivatedBy),
+    deactivation_reason: nullStr(v.deactivationReason),
+    updated_at: new Date().toISOString(),
+  };
+}
+
+function taxFromRow(r: DbRow): VehicleTaxRecord {
+  return {
+    id: String(r.id),
+    vehicleId: String(r.vehicle_id),
+    unitCode: String(r.unit_code ?? ''),
+    plateNumber: String(r.plate_number ?? ''),
+    oldPlateNumber: optStr(r.old_plate_number),
+    stnk5YearExpiry: String(r.stnk_5year_expiry ?? '').slice(0, 10),
+    annualTaxDueDate: String(r.annual_tax_due_date ?? '').slice(0, 10),
+    taxBudgetAmount: num(r.tax_budget_amount, 0),
+    requestMonth: String(r.request_month ?? ''),
+    budgetYear: num(r.budget_year, new Date().getFullYear()),
+    kitchenLocation: String(r.kitchen_location ?? '-'),
+    notes: optStr(r.notes),
+    createdBy: optStr(r.created_by),
+    updatedAt: optStr(r.updated_at),
+  };
+}
+
+function taxToRow(t: VehicleTaxRecord): DbRow {
+  return {
+    id: t.id,
+    vehicle_id: t.vehicleId,
+    unit_code: t.unitCode,
+    plate_number: t.plateNumber,
+    old_plate_number: nullStr(t.oldPlateNumber),
+    stnk_5year_expiry: t.stnk5YearExpiry,
+    annual_tax_due_date: t.annualTaxDueDate,
+    tax_budget_amount: Math.round(num(t.taxBudgetAmount, 0)),
+    request_month: t.requestMonth,
+    budget_year: num(t.budgetYear, new Date().getFullYear()),
+    kitchen_location: t.kitchenLocation || '-',
+    notes: nullStr(t.notes),
+    created_by: nullStr(t.createdBy),
+    updated_at: t.updatedAt || new Date().toISOString(),
+  };
+}
+
+function fleetLogFromRow(r: DbRow, signedMap: Map<string, string>): FleetLog {
+  const id = String(r.id);
+  const photoPath = optStr(r.photo_path);
+  if (photoPath) mediaPathMemory.set(mediaKey('fleet_logs', id, 'photoDataUrl'), photoPath);
+  return {
+    id,
+    vehicleId: String(r.vehicle_id),
+    unitCode: optStr(r.unit_code),
+    plateNumber: optStr(r.plate_number),
+    date: String(r.date ?? '').slice(0, 10),
+    recordType: r.record_type as FleetLog['recordType'],
+    workshop: String(r.workshop ?? ''),
+    odometerKm: num(r.odometer_km, 0),
+    workDescription: optStr(r.work_description),
+    qty: optNum(r.qty),
+    partBrandType: optStr(r.part_brand_type),
+    documentStatus: optStr(r.document_status) as ServiceDocumentStatus | undefined,
+    cost: num(r.cost, 0),
+    status: String(r.status ?? 'Baru') as TicketStatus,
+    notes: String(r.notes ?? ''),
+    photoDataUrl: photoPath ? signedMap.get(photoPath) ?? photoPath : undefined,
+    photoName: optStr(r.photo_name),
+    checklist: (r.checklist as FleetLog['checklist']) ?? undefined,
+    createdBy: String(r.created_by ?? ''),
+    createdAt: String(r.created_at ?? new Date().toISOString()),
+    updatedAt: String(r.updated_at ?? new Date().toISOString()),
+    updatedBy: optStr(r.updated_by),
+    approvedBy: optStr(r.approved_by),
+    approvedAt: optStr(r.approved_at),
+  };
+}
+
+async function fleetLogToRow(l: FleetLog, actorName?: string): Promise<DbRow> {
+  const photoPath = await resolveOrUploadPhoto({
+    table: 'fleet_logs',
+    folder: 'fleet-logs',
+    recordId: l.id,
+    field: 'photoDataUrl',
+    value: l.photoDataUrl,
+    fileName: l.photoName,
+  });
+  return {
+    id: l.id,
+    vehicle_id: l.vehicleId,
+    unit_code: nullStr(l.unitCode),
+    plate_number: nullStr(l.plateNumber),
+    date: l.date,
+    record_type: l.recordType,
+    workshop: l.workshop,
+    odometer_km: num(l.odometerKm, 0),
+    work_description: nullStr(l.workDescription),
+    qty: l.qty ?? 1,
+    part_brand_type: nullStr(l.partBrandType),
+    document_status: l.documentStatus ?? 'PP Rencana',
+    cost: Math.round(num(l.cost, 0)),
+    status: l.status,
+    notes: l.notes ?? '',
+    photo_path: photoPath,
+    photo_name: nullStr(l.photoName),
+    checklist: l.checklist ?? null,
+    created_by: l.createdBy,
+    created_at: l.createdAt,
+    updated_at: l.updatedAt || new Date().toISOString(),
+    updated_by: nullStr(l.updatedBy ?? actorName ?? l.createdBy),
+    approved_by: nullStr(l.approvedBy),
+    approved_at: isoOrNull(l.approvedAt),
+  };
+}
+
+function loanFromRow(r: DbRow, signedMap: Map<string, string>): VehicleLoan {
+  const id = String(r.id);
+  const outPath = optStr(r.out_photo_path);
+  const retPath = optStr(r.return_photo_path);
+  if (outPath) mediaPathMemory.set(mediaKey('vehicle_loans', id, 'outPhotoDataUrl'), outPath);
+  if (retPath) mediaPathMemory.set(mediaKey('vehicle_loans', id, 'returnPhotoDataUrl'), retPath);
+  return {
+    id,
+    loanCode: String(r.loan_code ?? ''),
+    vehicleId: String(r.vehicle_id),
+    borrowerName: String(r.borrower_name ?? ''),
+    department: String(r.department ?? ''),
+    purpose: String(r.purpose ?? ''),
+    outDateTime: String(r.out_date_time ?? ''),
+    startKm: num(r.start_km, 0),
+    outConditionNotes: optStr(r.out_condition_notes),
+    outPhotoDataUrl: outPath ? signedMap.get(outPath) ?? outPath : undefined,
+    outPhotoName: optStr(r.out_photo_name),
+    returnDateTime: optStr(r.return_date_time),
+    endKm: optNum(r.end_km),
+    distanceKm: optNum(r.distance_km),
+    returnCondition: optStr(r.return_condition) as VehicleLoan['returnCondition'],
+    returnNotes: optStr(r.return_notes),
+    returnPhotoDataUrl: retPath ? signedMap.get(retPath) ?? retPath : undefined,
+    returnPhotoName: optStr(r.return_photo_name),
+    status: String(r.status ?? 'Aktif') as VehicleLoan['status'],
+    createdBy: String(r.created_by ?? ''),
+    returnedBy: optStr(r.returned_by),
+    createdAt: String(r.created_at ?? new Date().toISOString()),
+    updatedAt: String(r.updated_at ?? new Date().toISOString()),
+  };
+}
+
+async function loanToRow(l: VehicleLoan, actorName?: string): Promise<DbRow> {
+  const outPath = await resolveOrUploadPhoto({
+    table: 'vehicle_loans',
+    folder: 'loans',
+    recordId: l.id,
+    field: 'outPhotoDataUrl',
+    value: l.outPhotoDataUrl,
+    fileName: l.outPhotoName,
+  });
+  const retPath = await resolveOrUploadPhoto({
+    table: 'vehicle_loans',
+    folder: 'loans',
+    recordId: l.id,
+    field: 'returnPhotoDataUrl',
+    value: l.returnPhotoDataUrl,
+    fileName: l.returnPhotoName,
+  });
+  return {
+    id: l.id,
+    loan_code: l.loanCode,
+    vehicle_id: l.vehicleId,
+    borrower_name: l.borrowerName,
+    department: l.department,
+    purpose: l.purpose,
+    out_date_time: l.outDateTime,
+    start_km: num(l.startKm, 0),
+    out_condition_notes: nullStr(l.outConditionNotes),
+    out_photo_path: outPath,
+    out_photo_name: nullStr(l.outPhotoName),
+    return_date_time: nullStr(l.returnDateTime),
+    end_km: l.endKm ?? null,
+    distance_km: l.distanceKm ?? null,
+    return_condition: nullStr(l.returnCondition),
+    return_notes: nullStr(l.returnNotes),
+    return_photo_path: retPath,
+    return_photo_name: nullStr(l.returnPhotoName),
+    status: l.status,
+    created_by: l.createdBy,
+    returned_by: nullStr(l.returnedBy),
+    updated_by: nullStr(actorName ?? l.returnedBy ?? l.createdBy),
+    created_at: l.createdAt,
+    updated_at: l.updatedAt || new Date().toISOString(),
+  };
+}
+
+function spareKeyFromRow(r: DbRow): SpareKeyAuditLog {
+  return {
+    id: String(r.id),
+    date: String(r.date ?? '').slice(0, 10),
+    vehicleId: String(r.vehicle_id),
+    status: String(r.status ?? 'Ada') as SpareKeyState,
+    storageLocation: String(r.storage_location ?? ''),
+    checkedBy: String(r.checked_by ?? ''),
+    notes: String(r.notes ?? ''),
+    createdAt: String(r.created_at ?? new Date().toISOString()),
+  };
+}
+
+function spareKeyToRow(k: SpareKeyAuditLog, actorName?: string): DbRow {
+  return {
+    id: k.id,
+    date: k.date,
+    vehicle_id: k.vehicleId,
+    status: k.status,
+    storage_location: k.storageLocation,
+    checked_by: k.checkedBy,
+    notes: k.notes ?? '',
+    updated_by: nullStr(actorName ?? k.checkedBy),
+    created_at: k.createdAt,
+    updated_at: new Date().toISOString(),
+  };
+}
+
+function placementLocFromRow(r: DbRow): PlacementLocation {
+  return {
+    id: String(r.id),
+    name: String(r.name ?? ''),
+    group: String(r.group ?? 'Dapur / Cabang') as PlacementLocation['group'],
+    aliases: Array.isArray(r.aliases) ? (r.aliases as string[]) : [],
+    address: optStr(r.address),
+    isActive: r.is_active !== false,
+  };
+}
+
+function placementLocToRow(p: PlacementLocation): DbRow {
+  return {
+    id: p.id,
+    name: p.name,
+    group: p.group,
+    aliases: p.aliases ?? [],
+    address: nullStr(p.address),
+    is_active: p.isActive,
+  };
+}
+
+function mutationFromRow(r: DbRow): VehiclePlacementMutation {
+  return {
+    id: String(r.id),
+    mutationCode: String(r.mutation_code ?? ''),
+    vehicleId: String(r.vehicle_id),
+    unitCode: String(r.unit_code ?? ''),
+    plateNumber: String(r.plate_number ?? ''),
+    fromLocation: String(r.from_location ?? ''),
+    toLocation: String(r.to_location ?? ''),
+    effectiveDate: String(r.effective_date ?? '').slice(0, 10),
+    reason: String(r.reason ?? ''),
+    targetStatus: String(r.target_status ?? 'Aktif') as PlacementStatus,
+    picName: String(r.pic_name ?? ''),
+    notes: optStr(r.notes),
+    status: String(r.status ?? 'Menunggu Verifikasi') as PlacementMutationStatus,
+    requestedBy: String(r.requested_by ?? ''),
+    createdAt: String(r.created_at ?? new Date().toISOString()),
+    approvedBy: optStr(r.approved_by),
+    approvedAt: optStr(r.approved_at),
+    rejectionReason: optStr(r.rejection_reason),
+  };
+}
+
+function mutationToRow(m: VehiclePlacementMutation): DbRow {
+  return {
+    id: m.id,
+    mutation_code: m.mutationCode,
+    vehicle_id: m.vehicleId,
+    unit_code: m.unitCode,
+    plate_number: m.plateNumber,
+    from_location: m.fromLocation,
+    to_location: m.toLocation,
+    effective_date: m.effectiveDate,
+    reason: m.reason,
+    target_status: m.targetStatus,
+    pic_name: m.picName,
+    notes: nullStr(m.notes),
+    status: m.status,
+    requested_by: m.requestedBy,
+    created_at: m.createdAt,
+    approved_by: nullStr(m.approvedBy),
+    approved_at: isoOrNull(m.approvedAt),
+    rejection_reason: nullStr(m.rejectionReason),
+  };
+}
+
+function locationFromRow(r: DbRow): BuildingLocation {
+  return {
+    id: String(r.id),
+    name: String(r.name ?? ''),
+    address: String(r.address ?? ''),
+    areas: Array.isArray(r.areas) ? (r.areas as string[]) : [],
+  };
+}
+
+function locationToRow(l: BuildingLocation): DbRow {
+  return {
+    id: l.id,
+    name: l.name,
+    address: l.address ?? '',
+    areas: l.areas ?? [],
+  };
+}
+
+function categoryFromRow(r: DbRow): AssetCategory {
+  return {
+    id: String(r.id),
+    name: String(r.name ?? ''),
+    description: String(r.description ?? ''),
+  };
+}
+
+function categoryToRow(c: AssetCategory): DbRow {
+  return {
+    id: c.id,
+    name: c.name,
+    description: c.description ?? '',
+  };
+}
+
+function ticketFromRow(r: DbRow, signedMap: Map<string, string>): BuildingTicket {
+  const id = String(r.id);
+  const beforePath = optStr(r.before_photo_path);
+  const afterPath = optStr(r.after_photo_path);
+  if (beforePath) mediaPathMemory.set(mediaKey('building_tickets', id, 'beforePhotoDataUrl'), beforePath);
+  if (afterPath) mediaPathMemory.set(mediaKey('building_tickets', id, 'afterPhotoDataUrl'), afterPath);
+  return {
+    id,
+    ticketCode: String(r.ticket_code ?? ''),
+    date: String(r.date ?? '').slice(0, 10),
+    locationId: String(r.location_id),
+    area: String(r.area ?? ''),
+    categoryId: String(r.category_id),
+    title: String(r.title ?? ''),
+    description: String(r.description ?? ''),
+    priority: String(r.priority ?? 'Sedang') as BuildingTicket['priority'],
+    status: String(r.status ?? 'Baru') as TicketStatus,
+    vendorName: optStr(r.vendor_name),
+    cost: num(r.cost, 0),
+    beforePhotoDataUrl: beforePath ? signedMap.get(beforePath) ?? beforePath : undefined,
+    beforePhotoName: optStr(r.before_photo_name),
+    afterPhotoDataUrl: afterPath ? signedMap.get(afterPath) ?? afterPath : undefined,
+    afterPhotoName: optStr(r.after_photo_name),
+    reportedBy: String(r.reported_by ?? ''),
+    createdAt: String(r.created_at ?? new Date().toISOString()),
+    updatedAt: String(r.updated_at ?? new Date().toISOString()),
+    updatedBy: optStr(r.updated_by),
+    approvedBy: optStr(r.approved_by),
+    approvedAt: optStr(r.approved_at),
+    resolutionNotes: optStr(r.resolution_notes),
+  };
+}
+
+async function ticketToRow(t: BuildingTicket, actorName?: string): Promise<DbRow> {
+  const beforePath = await resolveOrUploadPhoto({
+    table: 'building_tickets',
+    folder: 'building-tickets',
+    recordId: t.id,
+    field: 'beforePhotoDataUrl',
+    value: t.beforePhotoDataUrl,
+    fileName: t.beforePhotoName,
+  });
+  const afterPath = await resolveOrUploadPhoto({
+    table: 'building_tickets',
+    folder: 'building-tickets',
+    recordId: t.id,
+    field: 'afterPhotoDataUrl',
+    value: t.afterPhotoDataUrl,
+    fileName: t.afterPhotoName,
+  });
+  return {
+    id: t.id,
+    ticket_code: t.ticketCode,
+    date: t.date,
+    location_id: t.locationId,
+    area: t.area,
+    category_id: t.categoryId,
+    title: t.title,
+    description: t.description ?? '',
+    priority: t.priority,
+    status: t.status,
+    vendor_name: nullStr(t.vendorName),
+    cost: Math.round(num(t.cost, 0)),
+    before_photo_path: beforePath,
+    before_photo_name: nullStr(t.beforePhotoName),
+    after_photo_path: afterPath,
+    after_photo_name: nullStr(t.afterPhotoName),
+    reported_by: t.reportedBy,
+    created_at: t.createdAt,
+    updated_at: t.updatedAt || new Date().toISOString(),
+    updated_by: nullStr(t.updatedBy ?? actorName ?? t.reportedBy),
+    approved_by: nullStr(t.approvedBy),
+    approved_at: isoOrNull(t.approvedAt),
+    resolution_notes: nullStr(t.resolutionNotes),
+  };
+}
+
+function importAuditFromRow(r: DbRow): ImportAuditLog {
+  return {
+    id: String(r.id),
+    timestamp: String(r.timestamp ?? new Date().toISOString()),
+    datasetType: String(r.dataset_type ?? ''),
+    datasetLabel: String(r.dataset_label ?? ''),
+    fileName: String(r.file_name ?? ''),
+    inserted: num(r.inserted, 0),
+    updated: num(r.updated, 0),
+    skipped: num(r.skipped, 0),
+    errors: num(r.errors, 0),
+    unmappedColumns: Array.isArray(r.unmapped_columns) ? (r.unmapped_columns as string[]) : [],
+    importedBy: String(r.imported_by ?? ''),
+  };
+}
+
+function importAuditToRow(i: ImportAuditLog): DbRow {
+  return {
+    id: i.id,
+    timestamp: i.timestamp,
+    dataset_type: i.datasetType,
+    dataset_label: i.datasetLabel,
+    file_name: i.fileName,
+    inserted: num(i.inserted, 0),
+    updated: num(i.updated, 0),
+    skipped: num(i.skipped, 0),
+    errors: num(i.errors, 0),
+    unmapped_columns: i.unmappedColumns ?? [],
+    imported_by: i.importedBy,
+  };
+}
+
+function vehicleAuditFromRow(r: DbRow): VehicleAuditLog {
+  return {
+    id: String(r.id),
+    vehicleId: String(r.vehicle_id ?? ''),
+    plateNumber: String(r.plate_number ?? ''),
+    brandModel: String(r.brand_model ?? ''),
+    action: String(r.action ?? 'Nonaktifkan') as VehicleAuditLog['action'],
+    reason: String(r.reason ?? ''),
+    performedBy: String(r.performed_by ?? ''),
+    timestamp: String(r.timestamp ?? new Date().toISOString()),
+  };
+}
+
+function vehicleAuditToRow(a: VehicleAuditLog): DbRow {
+  return {
+    id: a.id,
+    vehicle_id: a.vehicleId,
+    plate_number: a.plateNumber,
+    brand_model: a.brandModel,
+    action: a.action,
+    reason: a.reason,
+    performed_by: a.performedBy,
+    timestamp: a.timestamp,
+  };
+}
+
+function systemAuditFromRow(r: DbRow): SystemAuditLog {
+  return {
+    id: String(r.id),
+    action: String(r.action) as SystemAuditLog['action'],
+    details: String(r.details ?? ''),
+    status: String(r.status ?? 'success') as SystemAuditLog['status'],
+    performedBy: String(r.performed_by ?? ''),
+    performedRole: 'DEVELOPER',
+    timestamp: String(r.timestamp ?? new Date().toISOString()),
+  };
+}
+
+function systemAuditToRow(s: SystemAuditLog): DbRow {
+  return {
+    id: s.id,
+    action: s.action,
+    details: s.details,
+    status: s.status,
+    performed_by: s.performedBy,
+    performed_role: 'DEVELOPER',
+    timestamp: s.timestamp,
+  };
+}
+
+function diffById<T extends { id: string }>(
+  prevItems: T[],
+  nextItems: T[]
+): { changed: T[]; deletedIds: string[] } {
+  const prevMap = new Map(prevItems.map((item) => [item.id, JSON.stringify(item)]));
+  const nextIds = new Set(nextItems.map((item) => item.id));
+  const changed: T[] = [];
+  for (const item of nextItems) {
+    if (prevMap.get(item.id) !== JSON.stringify(item)) {
+      changed.push(item);
+    }
+  }
+  const deletedIds = prevItems.filter((item) => !nextIds.has(item.id)).map((item) => item.id);
+  return { changed, deletedIds };
+}
+
+async function upsertRows(table: string, rows: DbRow[]): Promise<void> {
+  if (rows.length === 0) return;
+  const client = requireSupabase();
+  const { error } = await client.from(table).upsert(rows, { onConflict: 'id' });
+  if (error) throw new Error(formatSupabaseError(error, `Gagal menyimpan ke tabel ${table}.`).message);
+}
+
+async function deleteRows(table: string, ids: string[]): Promise<void> {
+  if (ids.length === 0) return;
+  const client = requireSupabase();
+  const { error } = await client.from(table).delete().in('id', ids);
+  if (error) throw new Error(formatSupabaseError(error, `Gagal menghapus dari tabel ${table}.`).message);
+}
+
+async function safeSelect(table: string, orderBy?: string, ascending = true): Promise<DbRow[]> {
+  const client = requireSupabase();
+  let query = client.from(table).select('*');
+  if (orderBy) {
+    query = query.order(orderBy, { ascending });
+  }
+  const { data, error } = await query;
+  if (error) {
+    // Non-admin/non-dev users will cleanly receive [] on restricted audit tables (RLS)
+    if (
+      error.code === '42501' &&
+      (table === 'import_audit_logs' ||
+        table === 'vehicle_audit_logs' ||
+        table === 'system_audit_logs')
+    ) {
+      return [];
+    }
+    throw new Error(formatSupabaseError(error, `Gagal memuat tabel ${table}.`).message);
+  }
+  return (data as DbRow[]) ?? [];
+}
+
+/**
+ * Supabase Cloud Adapter (single-tenant PostgreSQL + private Storage + Realtime).
+ */
+export const supabaseAdapter = {
+  async loadAll(forceRefreshMedia = false): Promise<HrgaDatabase> {
+    if (forceRefreshMedia) clearSignedUrlCache();
+
+    const [
+      settingsRows,
+      vehicleRows,
+      taxRows,
+      fleetLogRows,
+      loanRows,
+      spareKeyRows,
+      placementLocRows,
+      mutationRows,
+      buildingLocRows,
+      categoryRows,
+      ticketRows,
+      importAuditRows,
+      vehicleAuditRows,
+      systemAuditRows,
+    ] = await Promise.all([
+      safeSelect('app_settings'),
+      safeSelect('vehicles', 'unit_code', true),
+      safeSelect('vehicle_tax_records', 'annual_tax_due_date', true),
+      safeSelect('fleet_logs', 'date', false),
+      safeSelect('vehicle_loans', 'created_at', false),
+      safeSelect('spare_key_logs', 'date', false),
+      safeSelect('placement_locations', 'name', true),
+      safeSelect('placement_mutations', 'created_at', false),
+      safeSelect('building_locations', 'name', true),
+      safeSelect('asset_categories', 'name', true),
+      safeSelect('building_tickets', 'date', false),
+      safeSelect('import_audit_logs', 'timestamp', false),
+      safeSelect('vehicle_audit_logs', 'timestamp', false),
+      safeSelect('system_audit_logs', 'timestamp', false),
+    ]);
+
+    // Batch generate / refresh signed URLs for all private hrga-media paths in one round trip
+    const allMediaPaths: Array<string | undefined> = [];
+    for (const r of fleetLogRows) allMediaPaths.push(optStr(r.photo_path));
+    for (const r of loanRows) {
+      allMediaPaths.push(optStr(r.out_photo_path));
+      allMediaPaths.push(optStr(r.return_photo_path));
+    }
+    for (const r of ticketRows) {
+      allMediaPaths.push(optStr(r.before_photo_path));
+      allMediaPaths.push(optStr(r.after_photo_path));
+    }
+    const signedMap = await getSignedMediaUrls(allMediaPaths, forceRefreshMedia);
+
+    const base = createEmptyDatabase();
+    const sRow = settingsRows[0];
+    const settings: AppSettings = {
+      ...base.settings,
+      organizationName: sRow ? String(sRow.organization_name ?? base.settings.organizationName) : base.settings.organizationName,
+      reminderDaysStnk: sRow ? num(sRow.reminder_days_stnk, 30) : 30,
+      reminderDaysSpareKey: sRow ? num(sRow.reminder_days_spare_key, 30) : 30,
+      activeAdapter: 'local',
+    };
+
+    return {
+      version: SEED_VERSION,
+      vehicles: vehicleRows.map(vehicleFromRow),
+      taxRecords: taxRows.map(taxFromRow),
+      fleetLogs: fleetLogRows.map((r) => fleetLogFromRow(r, signedMap)),
+      vehicleLoans: loanRows.map((r) => loanFromRow(r, signedMap)),
+      spareKeyLogs: spareKeyRows.map(spareKeyFromRow),
+      placementLocations: placementLocRows.map(placementLocFromRow),
+      placementMutations: mutationRows.map(mutationFromRow),
+      locations: buildingLocRows.map(locationFromRow),
+      categories: categoryRows.map(categoryFromRow),
+      buildingTickets: ticketRows.map((r) => ticketFromRow(r, signedMap)),
+      importLogs: importAuditRows.map(importAuditFromRow),
+      vehicleAuditLogs: vehicleAuditRows.map(vehicleAuditFromRow),
+      systemAuditLogs: systemAuditRows.map(systemAuditFromRow),
+      settings,
+    };
+  },
+
+  /**
+   * Computes exact changed/deleted rows between previous & next database snapshot
+   * and persists them in FK-safe order. Throws clear Indonesian error on RLS/network failure
+   * so caller can cleanly roll back optimistic UI state.
+   */
+  async syncDiff(prev: HrgaDatabase, next: HrgaDatabase, actorName?: string): Promise<void> {
+    const client = requireSupabase();
+
+    // 1. Settings
+    if (
+      prev.settings.organizationName !== next.settings.organizationName ||
+      prev.settings.reminderDaysStnk !== next.settings.reminderDaysStnk ||
+      prev.settings.reminderDaysSpareKey !== next.settings.reminderDaysSpareKey
+    ) {
+      const { error } = await client.from('app_settings').upsert({
+        id: 'default',
+        organization_name: next.settings.organizationName,
+        reminder_days_stnk: next.settings.reminderDaysStnk,
+        reminder_days_spare_key: next.settings.reminderDaysSpareKey,
+        updated_at: new Date().toISOString(),
+        updated_by: nullStr(actorName),
+      });
+      if (error) {
+        throw new Error(formatSupabaseError(error, 'Gagal menyimpan pengaturan aplikasi.').message);
+      }
+    }
+
+    const dPlacementLoc = diffById(prev.placementLocations, next.placementLocations);
+    const dBuildingLoc = diffById(prev.locations, next.locations);
+    const dCategories = diffById(prev.categories, next.categories);
+    const dVehicles = diffById(prev.vehicles, next.vehicles);
+    const dTax = diffById(prev.taxRecords, next.taxRecords);
+    const dFleetLogs = diffById(prev.fleetLogs, next.fleetLogs);
+    const dLoans = diffById(prev.vehicleLoans, next.vehicleLoans);
+    const dKeys = diffById(prev.spareKeyLogs, next.spareKeyLogs);
+    const dMutations = diffById(prev.placementMutations, next.placementMutations);
+    const dTickets = diffById(prev.buildingTickets, next.buildingTickets);
+    const dImpAudit = diffById(prev.importLogs, next.importLogs);
+    const dVehAudit = diffById(prev.vehicleAuditLogs, next.vehicleAuditLogs);
+    const dSysAudit = diffById(prev.systemAuditLogs, next.systemAuditLogs);
+
+    // 2. Deletes first (children before parents to respect ON DELETE RESTRICT)
+    await deleteRows('fleet_logs', dFleetLogs.deletedIds);
+    await deleteRows('vehicle_loans', dLoans.deletedIds);
+    await deleteRows('spare_key_logs', dKeys.deletedIds);
+    await deleteRows('placement_mutations', dMutations.deletedIds);
+    await deleteRows('vehicle_tax_records', dTax.deletedIds);
+    await deleteRows('building_tickets', dTickets.deletedIds);
+    await deleteRows('vehicles', dVehicles.deletedIds);
+    await deleteRows('placement_locations', dPlacementLoc.deletedIds);
+    await deleteRows('building_locations', dBuildingLoc.deletedIds);
+    await deleteRows('asset_categories', dCategories.deletedIds);
+
+    // 3. Upserts (parents before children)
+    await upsertRows('placement_locations', dPlacementLoc.changed.map(placementLocToRow));
+    await upsertRows('building_locations', dBuildingLoc.changed.map(locationToRow));
+    await upsertRows('asset_categories', dCategories.changed.map(categoryToRow));
+    await upsertRows('vehicles', dVehicles.changed.map(vehicleToRow));
+    await upsertRows('vehicle_tax_records', dTax.changed.map(taxToRow));
+
+    if (dFleetLogs.changed.length > 0) {
+      const rows = await Promise.all(dFleetLogs.changed.map((l) => fleetLogToRow(l, actorName)));
+      await upsertRows('fleet_logs', rows);
+    }
+    if (dLoans.changed.length > 0) {
+      const rows = await Promise.all(dLoans.changed.map((l) => loanToRow(l, actorName)));
+      await upsertRows('vehicle_loans', rows);
+    }
+    if (dKeys.changed.length > 0) {
+      await upsertRows('spare_key_logs', dKeys.changed.map((k) => spareKeyToRow(k, actorName)));
+    }
+    if (dMutations.changed.length > 0) {
+      await upsertRows('placement_mutations', dMutations.changed.map(mutationToRow));
+    }
+    if (dTickets.changed.length > 0) {
+      const rows = await Promise.all(dTickets.changed.map((t) => ticketToRow(t, actorName)));
+      await upsertRows('building_tickets', rows);
+    }
+
+    // 4. Audit logs
+    await upsertRows('import_audit_logs', dImpAudit.changed.map(importAuditToRow));
+    await upsertRows('vehicle_audit_logs', dVehAudit.changed.map(vehicleAuditToRow));
+    await upsertRows('system_audit_logs', dSysAudit.changed.map(systemAuditToRow));
+  },
+
+  /**
+   * Subscribes to Supabase Realtime changes across operational tables
+   * and triggers a debounced callback so HP & laptop stay synchronized automatically.
+   */
+  subscribeRealtime(onRemoteChange: () => void): () => void {
+    const client = requireSupabase();
+    let timer: number | undefined;
+    const schedule = () => {
+      if (timer) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        onRemoteChange();
+      }, 350);
+    };
+
+    const channel: RealtimeChannel = client
+      .channel('hrga-ops-realtime')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public' },
+        () => schedule()
+      )
+      .subscribe();
+
+    return () => {
+      if (timer) window.clearTimeout(timer);
+      void client.removeChannel(channel);
+    };
+  },
+
+  /** Refreshes database check / counts for Developer Console. */
+  async ping(): Promise<{ ok: boolean; message: string; latencyMs: number }> {
+    const started = performance.now();
+    try {
+      const client = requireSupabase();
+      const { error } = await client.from('app_settings').select('id').limit(1);
+      const latencyMs = Math.round(performance.now() - started);
+      if (error) {
+        return {
+          ok: false,
+          message: formatSupabaseError(error).message,
+          latencyMs,
+        };
+      }
+      return {
+        ok: true,
+        message: 'Terhubung ke Supabase Cloud dengan lancar.',
+        latencyMs,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        message: formatSupabaseError(err).message,
+        latencyMs: Math.round(performance.now() - started),
+      };
+    }
+  },
+};

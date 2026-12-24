@@ -25,3 +25,22 @@ export const ENV_API_ENDPOINT_URL: string = (
 )
   .toString()
   .trim();
+
+/**
+ * Optional Supabase Cloud configuration (single-tenant: 1 Supabase project per client).
+ * Only the public anon/publishable key is allowed in frontend VITE_* variables.
+ * Protection is strictly enforced by PostgreSQL Row Level Security (RLS).
+ */
+export const SUPABASE_URL: string = (import.meta.env.VITE_SUPABASE_URL ?? '')
+  .toString()
+  .trim();
+
+export const SUPABASE_ANON_KEY: string = (import.meta.env.VITE_SUPABASE_ANON_KEY ?? '')
+  .toString()
+  .trim();
+
+export const isSupabaseConfigured: boolean = Boolean(
+  SUPABASE_URL &&
+    SUPABASE_ANON_KEY &&
+    /^https?:\/\//i.test(SUPABASE_URL)
+);

@@ -1,4 +1,5 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createEmptyDatabase } from '../data/seedData';
 import type {
   AppSettings,
   AssetCategory,
@@ -76,6 +77,12 @@ interface HrgaContextValue {
   devSession: AuthSession | null;
   currentUser: AuthUser | null;
   authReady: boolean;
+  isCloudMode: boolean;
+  cloudLoading: boolean;
+  cloudError: string | null;
+  isSyncing: boolean;
+  isOnline: boolean;
+  refreshFromCloud: (forceRefreshMedia?: boolean) => Promise<void>;
   devConsoleOpen: boolean;
   openDevConsole: () => void;
   closeDevConsole: () => void;
@@ -221,17 +228,45 @@ function generateNextUnitCode(vehicles: Vehicle[]): string {
 }
 
 export function HrgaProvider({ children }: { children: ReactNode }) {
-  const [db, setDb] = useState<HrgaDatabase>(() => hrgaService.loadDatabase());
+  const isCloudMode = hrgaService.isCloudEnabled;
+  const [db, setDb] = useState<HrgaDatabase>(() =>
+    isCloudMode ? createEmptyDatabase() : hrgaService.loadDatabase()
+  );
+  const dbRef = useRef<HrgaDatabase>(db);
+  useEffect(() => {
+    dbRef.current = db;
+  }, [db]);
+
   const [session, setSession] = useState<AuthSession | null>(null);
   const [devSession, setDevSession] = useState<AuthSession | null>(null);
   const [devConsoleOpen, setDevConsoleOpen] = useState<boolean>(
     () => loadPersistedUiState().devConsoleOpen
   );
   const [authReady, setAuthReady] = useState(false);
+  const [cloudLoading, setCloudLoading] = useState(false);
+  const [cloudError, setCloudError] = useState<string | null>(null);
+  const [isSyncing, setIsSyncing] = useState(false);
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator === 'undefined' ? true : navigator.onLine
+  );
+  const syncQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const inFlightSyncCountRef = useRef(0);
+
   const [activePage, setActivePage] = useState<NavPage>(() => loadPersistedUiState().activePage);
   const [fleetNavTarget, setFleetNavTarget] = useState<FleetNavigationTarget | null>(null);
   const [buildingNavTarget, setBuildingNavTarget] = useState<BuildingNavigationTarget | null>(null);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
+
+  useEffect(() => {
+    const onOnline = () => setIsOnline(true);
+    const onOffline = () => setIsOnline(false);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -253,6 +288,11 @@ export function HrgaProvider({ children }: { children: ReactNode }) {
 
   const currentUser = session?.user ?? null;
   const role: UserRole = currentUser?.role ?? 'field';
+  const actorName = currentUser ? formatActorIdentity(currentUser) : 'Sistem';
+  const actorNameRef = useRef(actorName);
+  useEffect(() => {
+    actorNameRef.current = actorName;
+  }, [actorName]);
 
   const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
@@ -269,27 +309,160 @@ export function HrgaProvider({ children }: { children: ReactNode }) {
     []
   );
 
-  const persist = useCallback(
-    (updater: (prev: HrgaDatabase) => HrgaDatabase): boolean => {
-      let ok = true;
-      setDb((prev) => {
-        const next = updater(prev);
-        try {
-          hrgaService.saveDatabase(next);
-          return next;
-        } catch (err) {
-          ok = false;
-          const message = err instanceof Error ? err.message : 'Gagal menyimpan data.';
-          notify('error', 'Penyimpanan Gagal', message);
-          return prev;
-        }
-      });
-      return ok;
+  const refreshFromCloud = useCallback(
+    async (forceRefreshMedia = false) => {
+      if (!isCloudMode || !session?.user) return;
+      setCloudLoading(true);
+      setCloudError(null);
+      try {
+        const remoteDb = await hrgaService.loadCloudDatabase(forceRefreshMedia);
+        dbRef.current = remoteDb;
+        setDb(remoteDb);
+      } catch (err) {
+        const message =
+          err instanceof Error
+            ? err.message
+            : 'Gagal memuat data dari server cloud. Periksa koneksi internet Anda.';
+        setCloudError(message);
+        notify('error', 'Sinkronisasi Cloud Gagal', message);
+      } finally {
+        setCloudLoading(false);
+      }
     },
-    [notify]
+    [isCloudMode, notify, session?.user]
   );
 
-  const actorName = currentUser ? formatActorIdentity(currentUser) : 'Sistem';
+  // Initial cloud fetch + Realtime live sync across HP & laptop
+  useEffect(() => {
+    if (!isCloudMode) return;
+    if (!session?.user) {
+      const empty = createEmptyDatabase();
+      dbRef.current = empty;
+      setDb(empty);
+      setCloudError(null);
+      setCloudLoading(false);
+      return;
+    }
+
+    let cancelled = false;
+    setCloudLoading(true);
+    setCloudError(null);
+
+    void hrgaService
+      .loadCloudDatabase(false)
+      .then((remoteDb) => {
+        if (cancelled) return;
+        dbRef.current = remoteDb;
+        setDb(remoteDb);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        const message =
+          err instanceof Error
+            ? err.message
+            : 'Gagal memuat data dari server cloud. Periksa koneksi internet Anda.';
+        setCloudError(message);
+        notify('error', 'Sinkronisasi Cloud Gagal', message);
+      })
+      .finally(() => {
+        if (!cancelled) setCloudLoading(false);
+      });
+
+    const unsubscribe = hrgaService.subscribeRealtime(() => {
+      if (cancelled || inFlightSyncCountRef.current > 0) return;
+      void hrgaService
+        .loadCloudDatabase(false)
+        .then((remoteDb) => {
+          if (cancelled || inFlightSyncCountRef.current > 0) return;
+          dbRef.current = remoteDb;
+          setDb(remoteDb);
+          setCloudError(null);
+        })
+        .catch(() => {
+          // silent on background realtime refresh
+        });
+    });
+
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, [isCloudMode, notify, session?.user?.id]);
+
+  const persist = useCallback(
+    (updater: (prev: HrgaDatabase) => HrgaDatabase): boolean => {
+      const prev = dbRef.current;
+      const next = updater(prev);
+
+      if (!isCloudMode) {
+        try {
+          hrgaService.saveDatabase(next);
+          dbRef.current = next;
+          setDb(next);
+          return true;
+        } catch (err) {
+          const message = err instanceof Error ? err.message : 'Gagal menyimpan data.';
+          notify('error', 'Penyimpanan Gagal', message);
+          return false;
+        }
+      }
+
+      if (!session?.user) {
+        notify('error', 'Belum login', 'Silakan masuk terlebih dahulu sebelum menyimpan data.');
+        return false;
+      }
+
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        notify(
+          'error',
+          'Tidak Ada Koneksi Internet',
+          'Perubahan dibatalkan agar data lokal tidak berbeda dengan database cloud.'
+        );
+        return false;
+      }
+
+      // Optimistic UI update + sequential cloud sync with rollback on RLS/network failure
+      dbRef.current = next;
+      setDb(next);
+      inFlightSyncCountRef.current += 1;
+      setIsSyncing(true);
+
+      syncQueueRef.current = syncQueueRef.current
+        .then(async () => {
+          try {
+            await hrgaService.syncCloudDiff(prev, next, actorNameRef.current);
+            setCloudError(null);
+          } catch (err) {
+            // Rollback ke snapshot sebelum perubahan (atau sinkron ulang dari server)
+            dbRef.current = prev;
+            setDb(prev);
+            const message =
+              err instanceof Error
+                ? err.message
+                : 'Gagal menyimpan ke database cloud. Perubahan dibatalkan.';
+            setCloudError(message);
+            notify('error', 'Perubahan Dibatalkan (Rollback)', message);
+            void hrgaService
+              .loadCloudDatabase(false)
+              .then((fresh) => {
+                dbRef.current = fresh;
+                setDb(fresh);
+              })
+              .catch(() => {
+                // keep prev snapshot on offline failure
+              });
+          } finally {
+            inFlightSyncCountRef.current = Math.max(0, inFlightSyncCountRef.current - 1);
+            if (inFlightSyncCountRef.current === 0) {
+              setIsSyncing(false);
+            }
+          }
+        });
+
+      return true;
+    },
+    [isCloudMode, notify, session?.user]
+  );
 
   const activeDevSession =
     session?.user.role === 'developer'
@@ -2032,6 +2205,14 @@ export function HrgaProvider({ children }: { children: ReactNode }) {
       );
       return;
     }
+    if (isCloudMode) {
+      notify(
+        'warning',
+        'Reset Dinonaktifkan di Mode Cloud',
+        'Untuk melindungi data produksi klien, pengosongan database Supabase hanya dilakukan dari Supabase Dashboard / SQL Editor.'
+      );
+      return;
+    }
     try {
       const fresh = hrgaService.resetSandbox();
       const entry: SystemAuditLog = {
@@ -2050,6 +2231,7 @@ export function HrgaProvider({ children }: { children: ReactNode }) {
         systemAuditLogs: [entry, ...(db.systemAuditLogs ?? [])].slice(0, 150),
       };
       hrgaService.saveDatabase(withAudit);
+      dbRef.current = withAudit;
       setDb(withAudit);
       notify(
         'success',
@@ -2061,7 +2243,7 @@ export function HrgaProvider({ children }: { children: ReactNode }) {
     } catch {
       notify('error', 'Gagal mereset data');
     }
-  }, [activeDevSession, db.systemAuditLogs, notify]);
+  }, [activeDevSession, db.systemAuditLogs, isCloudMode, notify]);
 
   const value: HrgaContextValue = {
     db,
@@ -2069,6 +2251,12 @@ export function HrgaProvider({ children }: { children: ReactNode }) {
     devSession,
     currentUser,
     authReady,
+    isCloudMode,
+    cloudLoading,
+    cloudError,
+    isSyncing,
+    isOnline,
+    refreshFromCloud,
     devConsoleOpen,
     openDevConsole,
     closeDevConsole,

@@ -1,5 +1,7 @@
 import type { AppSettings, AuthSession, AuthUser, UserRole } from '../types/hrga';
-import { isDemoMode } from '../utils/appConfig';
+import { isDemoMode, isSupabaseConfigured } from '../utils/appConfig';
+import { formatSupabaseError, requireSupabase, supabase } from '../lib/supabaseClient';
+import { clearSignedUrlCache } from './supabaseMediaService';
 
 const USERS_STORAGE_KEY = isDemoMode ? 'hrga_ops_sandbox_auth_users_v1' : 'hrga_ops_auth_users_v1';
 const SESSION_STORAGE_KEY = 'hrga_ops_auth_session_v1';
@@ -408,15 +410,91 @@ async function authenticateCredentials(
   return verifyLocalCredentials(username, password, durationMs, false);
 }
 
+interface SupabaseProfileRow {
+  id: string;
+  email?: string | null;
+  username: string;
+  full_name: string;
+  role: UserRole;
+  department: string;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+  last_login_at?: string | null;
+}
+
+function mapSupabaseProfile(row: SupabaseProfileRow): AuthUser {
+  return {
+    id: row.id,
+    username: row.username || row.email || row.id,
+    fullName: row.full_name || row.username,
+    role: row.role,
+    department: row.department || 'Operasional',
+    isActive: row.is_active !== false,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    lastLoginAt: row.last_login_at ?? undefined,
+  };
+}
+
+async function fetchSupabaseProfile(userId: string): Promise<AuthUser> {
+  const client = requireSupabase();
+  const { data, error } = await client
+    .from('profiles')
+    .select('id, email, username, full_name, role, department, is_active, created_at, updated_at, last_login_at')
+    .eq('id', userId)
+    .maybeSingle();
+
+  if (error) {
+    throw new Error(formatSupabaseError(error, 'Gagal memuat profil pengguna.').message);
+  }
+  if (!data) {
+    throw new Error(
+      'Profil pengguna tidak ditemukan di tabel profiles. Hubungi Developer untuk mengaktifkan akun Anda.'
+    );
+  }
+  const user = mapSupabaseProfile(data as SupabaseProfileRow);
+  if (!user.isActive) {
+    await client.auth.signOut();
+    throw new Error('Akun ini sedang dinonaktifkan.');
+  }
+  return user;
+}
+
 /**
  * AuthService adapter layer (3-tier hierarchy: developer > admin > field).
- * Does not require VITE_API_ENDPOINT when GAS is not yet configured; keeps an
- * emergency/initial local Developer account available until GAS is connected.
+ * Uses Supabase Auth (email + password) & public.profiles when Supabase is configured;
+ * falls back to local/GAS adapter when Supabase env vars are not set.
  */
 export const authService = {
   async init(
     settings: AppSettings
   ): Promise<{ session: AuthSession | null; devSession: AuthSession | null }> {
+    if (isSupabaseConfigured && supabase) {
+      try {
+        const { data, error } = await supabase.auth.getSession();
+        if (error || !data.session?.user) {
+          return { session: null, devSession: null };
+        }
+        const user = await fetchSupabaseProfile(data.session.user.id);
+        const active: AuthSession = {
+          token: data.session.access_token,
+          user,
+          loggedInAt: new Date().toISOString(),
+          expiresAt: data.session.expires_at
+            ? new Date(data.session.expires_at * 1000).toISOString()
+            : new Date(Date.now() + SESSION_DURATION_MS).toISOString(),
+          adapter: 'rest',
+        };
+        return {
+          session: active,
+          devSession: user.role === 'developer' ? active : null,
+        };
+      } catch {
+        return { session: null, devSession: null };
+      }
+    }
+
     if (!isValidRestEndpoint(settings)) {
       await ensureLocalUsers();
     }
@@ -436,6 +514,44 @@ export const authService = {
     settings: AppSettings,
     requireDeveloper = false
   ): Promise<AuthSession> {
+    if (isSupabaseConfigured && supabase) {
+      const email = usernameInput.trim().toLowerCase();
+      if (!email || !password) {
+        throw new Error('Email dan password wajib diisi.');
+      }
+      if (!email.includes('@')) {
+        throw new Error('Masukkan alamat email akun Supabase yang valid.');
+      }
+      const { data, error } = await supabase.auth.signInWithPassword({
+        email,
+        password,
+      });
+      if (error) {
+        const formatted = formatSupabaseError(error);
+        if (formatted.isNetworkError) throw new Error(formatted.message);
+        throw new Error('Email atau password tidak sesuai.');
+      }
+      if (!data.session || !data.user) {
+        throw new Error('Gagal membuat sesi login Supabase.');
+      }
+      const user = await fetchSupabaseProfile(data.user.id);
+      if (requireDeveloper && user.role !== 'developer') {
+        await supabase.auth.signOut();
+        throw new Error('Akses ditolak: akun ini bukan role DEVELOPER.');
+      }
+      const now = new Date().toISOString();
+      void supabase.from('profiles').update({ last_login_at: now }).eq('id', user.id);
+      return {
+        token: data.session.access_token,
+        user: { ...user, lastLoginAt: now },
+        loggedInAt: now,
+        expiresAt: data.session.expires_at
+          ? new Date(data.session.expires_at * 1000).toISOString()
+          : new Date(Date.now() + SESSION_DURATION_MS).toISOString(),
+        adapter: 'rest',
+      };
+    }
+
     const session = await authenticateCredentials(
       usernameInput,
       password,
@@ -468,6 +584,15 @@ export const authService = {
   },
 
   async logout(session: AuthSession | null, settings: AppSettings): Promise<void> {
+    clearSignedUrlCache();
+    if (isSupabaseConfigured && supabase) {
+      try {
+        await supabase.auth.signOut();
+      } catch {
+        // ignore signOut errors when offline
+      }
+      return;
+    }
     if (session && isValidRestEndpoint(settings) && session.adapter === 'rest') {
       try {
         await postAuthEndpoint(settings, { action: 'logout' }, session.token);
@@ -493,6 +618,24 @@ export const authService = {
     const actorRole = actorSession.user.role;
     if (actorRole === 'field') {
       throw new Error('Akses ditolak: Staf Lapangan tidak memiliki izin melihat daftar user.');
+    }
+
+    if (isSupabaseConfigured && supabase) {
+      const { data, error } = await supabase
+        .from('profiles')
+        .select('id, email, username, full_name, role, department, is_active, created_at, updated_at, last_login_at')
+        .order('full_name', { ascending: true });
+      if (error) {
+        throw new Error(formatSupabaseError(error, 'Gagal memuat daftar pengguna.').message);
+      }
+      const roleOrder: Record<UserRole, number> = { developer: 0, admin: 1, field: 2 };
+      const list = ((data as SupabaseProfileRow[]) ?? []).map(mapSupabaseProfile);
+      return list
+        .filter((u) => (actorRole === 'developer' ? true : u.role === 'field'))
+        .sort((a, b) => {
+          if (roleOrder[a.role] !== roleOrder[b.role]) return roleOrder[a.role] - roleOrder[b.role];
+          return a.fullName.localeCompare(b.fullName, 'id-ID');
+        });
     }
 
     if (isValidRestEndpoint(settings)) {
@@ -536,6 +679,12 @@ export const authService = {
     const department = input.department.trim() || 'Operasional';
     if (!fullName) throw new Error('Nama lengkap wajib diisi.');
     validatePassword(input.password);
+
+    if (isSupabaseConfigured) {
+      throw new Error(
+        'Pada mode Supabase Cloud, pembuatan akun baru dilakukan melalui Supabase Dashboard → Authentication → Users agar kunci rahasia (service_role) tetap aman di server.'
+      );
+    }
 
     if (isValidRestEndpoint(settings)) {
       const res = await postAuthEndpoint<{ user: AuthUser }>(
@@ -587,6 +736,28 @@ export const authService = {
     }
     const fullName = input.fullName.trim();
     if (!fullName) throw new Error('Nama lengkap tidak boleh kosong.');
+
+    if (isSupabaseConfigured && supabase) {
+      if (actorRole === 'admin' && input.role !== 'field') {
+        throw new Error('Admin HRGA hanya dapat mengelola akun Staf Lapangan.');
+      }
+      const { data, error } = await supabase
+        .from('profiles')
+        .update({
+          full_name: fullName,
+          role: input.role,
+          department: input.department.trim() || 'Operasional',
+          is_active: input.isActive,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', input.id)
+        .select('id, email, username, full_name, role, department, is_active, created_at, updated_at, last_login_at')
+        .single();
+      if (error) {
+        throw new Error(formatSupabaseError(error, 'Gagal memperbarui profil pengguna.').message);
+      }
+      return mapSupabaseProfile(data as SupabaseProfileRow);
+    }
 
     if (isValidRestEndpoint(settings)) {
       const res = await postAuthEndpoint<{ user: AuthUser }>(
@@ -653,6 +824,12 @@ export const authService = {
       throw new Error('Akses ditolak.');
     }
     validatePassword(newPassword);
+
+    if (isSupabaseConfigured) {
+      throw new Error(
+        'Pada mode Supabase Cloud, reset password dilakukan melalui Supabase Dashboard → Authentication → Users.'
+      );
+    }
 
     if (isValidRestEndpoint(settings)) {
       await postAuthEndpoint(

@@ -1,10 +1,11 @@
 import { useState } from 'react';
 import { AlertCircle, Eye, EyeOff, Loader2, LogIn } from 'lucide-react';
 import { useHrga } from '../../context/HrgaContext';
+import { isSupabaseConfigured } from '../../utils/appConfig';
 
 export function LoginPage() {
   const { db, login } = useHrga();
-  const [username, setUsername] = useState('');
+  const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -13,13 +14,15 @@ export function LoginPage() {
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setErrorMsg(null);
-    if (!username.trim() || !password) {
-      setErrorMsg('Username dan password wajib diisi.');
+    if (!identifier.trim() || !password) {
+      setErrorMsg(
+        isSupabaseConfigured ? 'Email dan password wajib diisi.' : 'Username dan password wajib diisi.'
+      );
       return;
     }
     setSubmitting(true);
     try {
-      await login(username, password, false);
+      await login(identifier, password, false);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Gagal masuk ke aplikasi.');
     } finally {
@@ -45,7 +48,9 @@ export function LoginPage() {
           <div className="space-y-0.5">
             <h2 className="text-base font-semibold text-slate-900">Masuk ke Sistem</h2>
             <p className="text-xs text-slate-500">
-              Masukkan username dan password akun Anda untuk melanjutkan.
+              {isSupabaseConfigured
+                ? 'Masukkan email dan password akun Anda untuk melanjutkan.'
+                : 'Masukkan username dan password akun Anda untuk melanjutkan.'}
             </p>
           </div>
 
@@ -61,20 +66,20 @@ export function LoginPage() {
 
           <div>
             <label
-              htmlFor="login-username"
+              htmlFor="login-identifier"
               className="block text-xs font-medium text-slate-700 mb-1.5"
             >
-              Username
+              {isSupabaseConfigured ? 'Email' : 'Username'}
             </label>
             <input
-              id="login-username"
-              type="text"
-              autoComplete="username"
+              id="login-identifier"
+              type={isSupabaseConfigured ? 'email' : 'text'}
+              autoComplete={isSupabaseConfigured ? 'email' : 'username'}
               autoFocus
               required
-              value={username}
-              onChange={(e) => setUsername(e.target.value)}
-              placeholder="Masukkan username"
+              value={identifier}
+              onChange={(e) => setIdentifier(e.target.value)}
+              placeholder={isSupabaseConfigured ? 'nama@perusahaan.com' : 'Masukkan username'}
               className="w-full h-11 sm:h-10 px-3 rounded-md border border-slate-300 bg-white text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-800/20 focus:border-blue-800"
             />
           </div>

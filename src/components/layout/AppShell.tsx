@@ -59,6 +59,7 @@ export function AppShell({ children }: AppShellProps) {
     goToVehicle,
     goToBuildingReport,
     notify,
+    isCloudMode,
   } = useHrga();
 
   const isDev = isDeveloper(role);
@@ -243,11 +244,13 @@ export function AppShell({ children }: AppShellProps) {
               <Database className="w-3.5 h-3.5 text-slate-500 shrink-0 mt-0.5" />
               <div className="min-w-0">
                 <p className="text-xs font-medium text-slate-700 leading-tight">
-                  {db.settings.activeAdapter === 'rest'
-                    ? 'Endpoint API Aktif'
-                    : isDemoMode
-                      ? 'Mode Sandbox Lokal'
-                      : 'Penyimpanan Lokal'}
+                  {isCloudMode
+                    ? 'Supabase Cloud'
+                    : db.settings.activeAdapter === 'rest'
+                      ? 'Endpoint API Aktif'
+                      : isDemoMode
+                        ? 'Mode Sandbox Lokal'
+                        : 'Penyimpanan Lokal'}
                 </p>
                 <p className="text-xs text-slate-500 truncate mt-0.5">
                   {db.settings.organizationName}
@@ -299,11 +302,13 @@ export function AppShell({ children }: AppShellProps) {
                 <span>{getRoleShortLabel(role)}</span>
                 <span aria-hidden="true">·</span>
                 <span>
-                  {db.settings.activeAdapter === 'rest'
-                    ? 'Mode API'
-                    : isDemoMode
-                      ? 'Sandbox Lokal'
-                      : 'Penyimpanan Lokal'}
+                  {isCloudMode
+                    ? 'Supabase Cloud'
+                    : db.settings.activeAdapter === 'rest'
+                      ? 'Mode API'
+                      : isDemoMode
+                        ? 'Sandbox Lokal'
+                        : 'Penyimpanan Lokal'}
                 </span>
               </p>
             </div>
