@@ -8,16 +8,8 @@
 -- 1. Buat proyek Supabase baru (Region: ap-southeast-1 / Singapore).
 -- 2. Buka SQL Editor -> New Query, tempel seluruh file ini, klik Run.
 -- 3. Buka Authentication -> Users -> Add User untuk membuat akun Developer pertama.
--- 4. Salin User UID akun tersebut, lalu jalankan (tanpa tanda komentar --):
---
---    UPDATE public.profiles
---    SET role = 'developer',
---        full_name = 'Tim Developer',
---        department = 'Platform & Maintenance',
---        is_active = true,
---        updated_at = now()
---    WHERE id = 'GANTI_DENGAN_USER_UID_ANDA';
---
+-- 4. Jalankan blok sinkronisasi di bagian paling bawah (atau ganti email/UID-nya)
+--    agar akun Developer punya role = 'developer' dan is_active = true.
 -- 5. Bucket 'hrga-media' dibuat privat di bawah; jika akun tidak mengizinkan
 --    insert ke storage.buckets via SQL, buat manual di Storage -> New Bucket
 --    (nama: hrga-media, Public: OFF, Max file size: 5 MB,
@@ -40,6 +32,9 @@ create table if not exists public.profiles (
   updated_at timestamptz not null default now()
 );
 
+alter table public.profiles
+  add column if not exists email text;
+
 -- Aman dari penimpaan role: bila profil sudah ada (konflik id), DO NOTHING
 -- dan role awal user baru selalu 'field' (terendah).
 create or replace function public.handle_new_user()
@@ -56,14 +51,15 @@ begin
     regexp_replace(split_part(coalesce(new.email, new.id::text), '@', 1), '[^a-z0-9._-]', '_', 'g')
   );
 
-  insert into public.profiles (id, email, username, full_name, role, department)
+  insert into public.profiles (id, email, username, full_name, role, department, is_active)
   values (
     new.id,
     new.email,
     base_username,
     coalesce(nullif(trim(new.raw_user_meta_data->>'full_name'), ''), base_username),
     'field',
-    coalesce(nullif(trim(new.raw_user_meta_data->>'department'), ''), 'Operasional')
+    coalesce(nullif(trim(new.raw_user_meta_data->>'department'), ''), 'Operasional'),
+    true
   )
   on conflict (id) do nothing;
 
@@ -473,6 +469,11 @@ create policy "profiles_admin_update_field" on public.profiles for update
   using (public.current_user_role() = 'admin' and role = 'field')
   with check (public.current_user_role() = 'admin' and role = 'field');
 
+drop policy if exists "profiles_self_update_login" on public.profiles;
+create policy "profiles_self_update_login" on public.profiles for update
+  using (id = auth.uid())
+  with check (id = auth.uid());
+
 -- App settings: semua user aktif baca; admin/developer ubah
 drop policy if exists "settings_read" on public.app_settings;
 create policy "settings_read" on public.app_settings for select
@@ -583,7 +584,6 @@ create policy "tickets_delete" on public.building_tickets for delete
   );
 
 -- vehicle_loans: staf hanya boleh update peminjaman yang masih 'Aktif' untuk mencatat pengembalian
--- (wajib mengisi returned_by ketika status berubah ke 'Selesai', atau updated_by saat mengedit).
 drop policy if exists "loans_read" on public.vehicle_loans;
 create policy "loans_read" on public.vehicle_loans for select
   using (public.is_active_user());
@@ -731,3 +731,23 @@ begin
   end loop;
 end;
 $$;
+
+-- =====================================================================
+-- 10. SINKRONISASI AKUN DEVELOPER AWAL (JALANKAN JIKA USER SUDAH ADA)
+-- =====================================================================
+insert into public.profiles (id, email, username, full_name, role, department, is_active)
+select
+  u.id,
+  u.email,
+  coalesce(nullif(split_part(u.email, '@', 1), ''), 'developer'),
+  'Tim Developer',
+  'developer',
+  'Platform & Maintenance',
+  true
+from auth.users u
+where u.email = 'idris.admkantor@gmail.com'
+on conflict (id) do update
+  set email = excluded.email,
+      role = 'developer',
+      is_active = true,
+      updated_at = now();
