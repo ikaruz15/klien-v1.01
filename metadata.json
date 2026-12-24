@@ -1,0 +1,6 @@
+{
+  "name": "HRGA Ops — Armada & Bangunan",
+  "description": "Aplikasi web operasional HRGA untuk pemantauan armada kendaraan, servis rutin, pemeliharaan gedung/fasilitas, pengingat jatuh tempo, dan rekap riwayat dengan mode sandbox.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

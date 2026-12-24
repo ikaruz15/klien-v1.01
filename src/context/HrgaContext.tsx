@@ -1,0 +1,2128 @@
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import type {
+  AppSettings,
+  AssetCategory,
+  AuthSession,
+  AuthUser,
+  BuildingLocation,
+  BuildingTicket,
+  DueAlertItem,
+  FleetLog,
+  HrgaDatabase,
+  ImportAuditLog,
+  NavPage,
+  PlacementGroup,
+  PlacementLocation,
+  PlacementStatus,
+  ServiceDocumentStatus,
+  SpareKeyAlertItem,
+  SpareKeyAuditLog,
+  SpareKeyState,
+  SystemAuditLog,
+  TicketStatus,
+  ToastMessage,
+  UserRole,
+  Vehicle,
+  VehicleAuditLog,
+  VehicleAvailabilityStatus,
+  VehicleLoan,
+  VehiclePlacementMutation,
+  VehicleTaxRecord,
+} from '../types/hrga';
+import { hrgaService } from '../services/hrgaService';
+import { authService, formatActorIdentity } from '../services/authService';
+import { apiService, type ApiActionResult, type ApiActionType } from '../services/apiService';
+import {
+  applyImportRows,
+  type DuplicatePolicy,
+  type ImportApplySummary,
+  type ImportDatasetType,
+  type ParsedImportRow,
+} from '../services/importExportService';
+import { generateId, getTodayIsoDate } from '../utils/format';
+import { getRoleLabel, isAdminOrDev } from '../utils/permissions';
+import { normalizeLocationToken } from '../utils/placement';
+import {
+  loadPersistedUiState,
+  savePersistedUiState,
+  type ControlCardMode,
+} from '../utils/sessionState';
+
+interface FleetNavigationTarget {
+  vehicleId?: string;
+  openLogForm?: boolean;
+  openLoansTab?: boolean;
+  openControlCard?: boolean;
+  controlCardMode?: ControlCardMode;
+}
+
+interface BuildingNavigationTarget {
+  ticketId?: string;
+  openReportForm?: boolean;
+}
+
+export interface SpareKeyBatchItem {
+  vehicleId: string;
+  status: SpareKeyState;
+  storageLocation: string;
+  notes: string;
+}
+
+interface HrgaContextValue {
+  db: HrgaDatabase;
+  // Auth
+  session: AuthSession | null;
+  devSession: AuthSession | null;
+  currentUser: AuthUser | null;
+  authReady: boolean;
+  devConsoleOpen: boolean;
+  openDevConsole: () => void;
+  closeDevConsole: () => void;
+  login: (username: string, password: string, requireDeveloper?: boolean) => Promise<void>;
+  logout: () => Promise<void>;
+  loginDeveloperMaintenance: (username: string, password: string) => Promise<void>;
+  logoutDeveloperMaintenance: () => Promise<void>;
+  refreshSessionUser: (user: AuthUser) => void;
+  role: UserRole;
+  activePage: NavPage;
+  navigate: (page: NavPage) => void;
+  fleetNavTarget: FleetNavigationTarget | null;
+  clearFleetNavTarget: () => void;
+  goToVehicle: (
+    vehicleId: string,
+    openLogForm?: boolean,
+    openControlCard?: boolean,
+    controlCardMode?: ControlCardMode
+  ) => void;
+  goToFleetLoans: () => void;
+  buildingNavTarget: BuildingNavigationTarget | null;
+  clearBuildingNavTarget: () => void;
+  goToBuildingReport: (openReportForm?: boolean, ticketId?: string) => void;
+  dueAlerts: DueAlertItem[];
+  spareKeyAlerts: SpareKeyAlertItem[];
+  toasts: ToastMessage[];
+  notify: (type: ToastMessage['type'], title: string, description?: string) => void;
+  dismissToast: (id: string) => void;
+  // Fleet mutations
+  addVehicle: (vehicle: Omit<Vehicle, 'id' | 'unitCode'> & { unitCode?: string }) => void;
+  updateVehicle: (vehicle: Vehicle) => void;
+  updateVehicleAvailability: (vehicleId: string, status: VehicleAvailabilityStatus) => void;
+  deactivateVehicle: (id: string, reason: string) => boolean;
+  reactivateVehicle: (id: string, reason: string) => boolean;
+  deleteVehicle: (id: string, reason?: string) => boolean;
+  // Tax & Legal mutations
+  addTaxRecord: (record: Omit<VehicleTaxRecord, 'id' | 'createdBy' | 'updatedAt'>) => boolean;
+  updateTaxRecord: (record: VehicleTaxRecord) => boolean;
+  deleteTaxRecord: (id: string) => boolean;
+  // Placement & Mutation CRUD
+  addPlacementLocation: (loc: Omit<PlacementLocation, 'id'>) => PlacementLocation | null;
+  updatePlacementLocation: (loc: PlacementLocation) => boolean;
+  deletePlacementLocation: (id: string) => boolean;
+  submitPlacementMutation: (payload: {
+    vehicleIds: string[];
+    toLocation: string;
+    createLocationGroup?: Exclude<PlacementGroup, 'Belum Ditempatkan'>;
+    effectiveDate: string;
+    reason: string;
+    targetStatus: PlacementStatus;
+    picName: string;
+    notes?: string;
+  }) => boolean;
+  approvePlacementMutation: (id: string) => boolean;
+  rejectPlacementMutation: (id: string, reason: string) => boolean;
+  verifyVehicleLocation: (
+    vehicleId: string,
+    canonicalLocation: string,
+    status?: PlacementStatus
+  ) => boolean;
+  addFleetLog: (log: Omit<FleetLog, 'id' | 'createdAt' | 'updatedAt' | 'createdBy'>) => boolean;
+  updateFleetLog: (log: FleetLog) => boolean;
+  updateFleetLogStatus: (id: string, status: TicketStatus) => boolean;
+  updateFleetLogDocumentStatus: (id: string, documentStatus: ServiceDocumentStatus) => boolean;
+  deleteFleetLog: (id: string) => boolean;
+  // Loan mutations
+  addVehicleLoan: (
+    loan: Omit<VehicleLoan, 'id' | 'loanCode' | 'status' | 'createdBy' | 'createdAt' | 'updatedAt'>
+  ) => boolean;
+  completeVehicleLoan: (
+    loanId: string,
+    payload: {
+      returnDateTime: string;
+      endKm: number;
+      returnCondition: 'Baik' | 'Ada Kendala Ringan' | 'Rusak / Perlu Servis';
+      returnNotes?: string;
+      returnPhotoDataUrl?: string;
+      returnPhotoName?: string;
+      nextVehicleStatus: VehicleAvailabilityStatus;
+    }
+  ) => boolean;
+  deleteVehicleLoan: (loanId: string) => boolean;
+  // Spare key audit mutations
+  recordSpareKeyAudit: (items: SpareKeyBatchItem[], date?: string) => boolean;
+  // Building mutations
+  addLocation: (loc: Omit<BuildingLocation, 'id'>) => void;
+  updateLocation: (loc: BuildingLocation) => void;
+  deleteLocation: (id: string) => void;
+  addCategory: (cat: Omit<AssetCategory, 'id'>) => void;
+  updateCategory: (cat: AssetCategory) => void;
+  deleteCategory: (id: string) => void;
+  addBuildingTicket: (
+    ticket: Omit<BuildingTicket, 'id' | 'ticketCode' | 'createdAt' | 'updatedAt' | 'reportedBy'>
+  ) => boolean;
+  updateBuildingTicket: (ticket: BuildingTicket) => boolean;
+  updateBuildingTicketStatus: (id: string, status: TicketStatus, resolutionNotes?: string) => boolean;
+  deleteBuildingTicket: (id: string) => boolean;
+  // Import Excel/CSV
+  commitImport: (
+    datasetType: ImportDatasetType,
+    rows: ParsedImportRow[],
+    duplicatePolicy: DuplicatePolicy,
+    meta?: { fileName: string; datasetLabel: string; unmappedColumns: string[] }
+  ) => ImportApplySummary | null;
+  // Settings & Developer Console
+  updateSettings: (settings: AppSettings) => void;
+  updateDeveloperConnectionSettings: (patch: {
+    activeAdapter: 'local' | 'rest';
+    apiEndpointUrl: string;
+    apiAuthToken: string;
+  }) => boolean;
+  runDeveloperApiAction: (
+    action: ApiActionType,
+    endpointUrl: string,
+    apiKey: string
+  ) => Promise<ApiActionResult>;
+  appendSystemAuditLog: (
+    action: SystemAuditLog['action'],
+    summary: string,
+    actorOverride?: AuthSession | null
+  ) => void;
+  resetSandboxData: () => void;
+}
+
+const HrgaContext = createContext<HrgaContextValue | null>(null);
+
+function stateToLegacySpareKeyStatus(state: SpareKeyState) {
+  if (state === 'Ada') return 'Tersedia di Lemari HRGA' as const;
+  if (state === 'Tidak Ada') return 'Dipinjam' as const;
+  return 'Tidak Ada' as const;
+}
+
+function generateNextUnitCode(vehicles: Vehicle[]): string {
+  let maxNum = 0;
+  for (const v of vehicles) {
+    const m = v.unitCode?.match(/^GA-(\d+)$/i);
+    if (m) {
+      const n = Number.parseInt(m[1], 10);
+      if (Number.isFinite(n) && n > maxNum) maxNum = n;
+    }
+  }
+  return `GA-${String(maxNum + 1).padStart(3, '0')}`;
+}
+
+export function HrgaProvider({ children }: { children: ReactNode }) {
+  const [db, setDb] = useState<HrgaDatabase>(() => hrgaService.loadDatabase());
+  const [session, setSession] = useState<AuthSession | null>(null);
+  const [devSession, setDevSession] = useState<AuthSession | null>(null);
+  const [devConsoleOpen, setDevConsoleOpen] = useState<boolean>(
+    () => loadPersistedUiState().devConsoleOpen
+  );
+  const [authReady, setAuthReady] = useState(false);
+  const [activePage, setActivePage] = useState<NavPage>(() => loadPersistedUiState().activePage);
+  const [fleetNavTarget, setFleetNavTarget] = useState<FleetNavigationTarget | null>(null);
+  const [buildingNavTarget, setBuildingNavTarget] = useState<BuildingNavigationTarget | null>(null);
+  const [toasts, setToasts] = useState<ToastMessage[]>([]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void authService.init(db.settings).then(({ session: restored, devSession: restoredDev }) => {
+      if (cancelled) return;
+      setSession(restored);
+      setDevSession(restoredDev);
+      if (restored) {
+        savePersistedUiState({ role: restored.user.role });
+      }
+      setAuthReady(true);
+    });
+    return () => {
+      cancelled = true;
+    };
+    // Run only once on app boot to restore persisted session without resetting page/filters
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const currentUser = session?.user ?? null;
+  const role: UserRole = currentUser?.role ?? 'field';
+
+  const dismissToast = useCallback((id: string) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  const notify = useCallback(
+    (type: ToastMessage['type'], title: string, description?: string) => {
+      const id = generateId('TST');
+      setToasts((prev) => [...prev.slice(-3), { id, type, title, description }]);
+      window.setTimeout(() => {
+        setToasts((prev) => prev.filter((t) => t.id !== id));
+      }, 4500);
+    },
+    []
+  );
+
+  const persist = useCallback(
+    (updater: (prev: HrgaDatabase) => HrgaDatabase): boolean => {
+      let ok = true;
+      setDb((prev) => {
+        const next = updater(prev);
+        try {
+          hrgaService.saveDatabase(next);
+          return next;
+        } catch (err) {
+          ok = false;
+          const message = err instanceof Error ? err.message : 'Gagal menyimpan data.';
+          notify('error', 'Penyimpanan Gagal', message);
+          return prev;
+        }
+      });
+      return ok;
+    },
+    [notify]
+  );
+
+  const actorName = currentUser ? formatActorIdentity(currentUser) : 'Sistem';
+
+  const activeDevSession =
+    session?.user.role === 'developer'
+      ? session
+      : devSession?.user.role === 'developer'
+        ? devSession
+        : null;
+
+  const openDevConsole = useCallback(() => {
+    setDevConsoleOpen(true);
+    savePersistedUiState({ devConsoleOpen: true });
+  }, []);
+
+  const closeDevConsole = useCallback(() => {
+    setDevConsoleOpen(false);
+    savePersistedUiState({ devConsoleOpen: false });
+  }, []);
+
+  const login = useCallback(
+    async (username: string, password: string, requireDeveloper = false) => {
+      const nextSession = await authService.login(
+        username,
+        password,
+        db.settings,
+        requireDeveloper
+      );
+      setSession(nextSession);
+      savePersistedUiState({
+        role: nextSession.user.role,
+        loginMode: requireDeveloper ? 'developer' : 'client',
+      });
+      notify(
+        'success',
+        `Selamat datang, ${nextSession.user.fullName}`,
+        `Login sebagai ${getRoleLabel(nextSession.user.role)}.`
+      );
+    },
+    [db.settings, notify]
+  );
+
+  const logout = useCallback(async () => {
+    await authService.logout(session, db.settings);
+    setSession(null);
+    notify('info', 'Anda telah keluar', 'Sesi login berhasil diakhiri.');
+  }, [db.settings, notify, session]);
+
+  const loginDeveloperMaintenance = useCallback(
+    async (username: string, password: string) => {
+      const nextDev = await authService.loginDeveloperMaintenance(username, password, db.settings);
+      setDevSession(nextDev);
+      setDevConsoleOpen(true);
+      savePersistedUiState({ devConsoleOpen: true });
+      notify(
+        'success',
+        'Akses Maintenance Developer Aktif',
+        `Masuk sebagai ${nextDev.user.fullName} tanpa mengganggu sesi klien.`
+      );
+    },
+    [db.settings, notify]
+  );
+
+  const logoutDeveloperMaintenance = useCallback(async () => {
+    await authService.logoutDeveloperMaintenance(devSession, db.settings);
+    setDevSession(null);
+    setDevConsoleOpen(false);
+    savePersistedUiState({ devConsoleOpen: false });
+    notify('info', 'Sesi Maintenance diakhiri', 'Kembali ke sesi klien.');
+  }, [db.settings, devSession, notify]);
+
+  const refreshSessionUser = useCallback((user: AuthUser) => {
+    setSession((prev) => (prev ? { ...prev, user } : prev));
+  }, []);
+
+  const navigate = useCallback((page: NavPage) => {
+    setActivePage(page);
+    savePersistedUiState({ activePage: page });
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  }, []);
+
+  const goToVehicle = useCallback(
+    (
+      vehicleId: string,
+      openLogForm = false,
+      openControlCard = false,
+      controlCardMode: ControlCardMode = 'general'
+    ) => {
+      setFleetNavTarget({ vehicleId, openLogForm, openControlCard, controlCardMode });
+      setActivePage('fleet');
+      savePersistedUiState({
+        activePage: 'fleet',
+        selectedVehicleId: vehicleId,
+        fleetTab: openLogForm ? 'form' : 'units',
+        controlCardVehicleId: openControlCard ? vehicleId : null,
+        controlCardMode,
+      });
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    },
+    []
+  );
+
+  const goToFleetLoans = useCallback(() => {
+    setFleetNavTarget({ openLoansTab: true });
+    setActivePage('fleet');
+    savePersistedUiState({ activePage: 'fleet', fleetTab: 'loans' });
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  }, []);
+
+  const clearFleetNavTarget = useCallback(() => setFleetNavTarget(null), []);
+
+  const goToBuildingReport = useCallback((openReportForm = false, ticketId?: string) => {
+    setBuildingNavTarget({ openReportForm, ticketId });
+    setActivePage('building');
+    savePersistedUiState({
+      activePage: 'building',
+      buildingTab: openReportForm ? 'form' : 'tickets',
+    });
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  }, []);
+
+  const clearBuildingNavTarget = useCallback(() => setBuildingNavTarget(null), []);
+
+  const dueAlerts = useMemo(() => hrgaService.computeDueAlerts(db), [db]);
+  const spareKeyAlerts = useMemo(() => hrgaService.computeSpareKeyAlerts(db), [db]);
+
+  // Fleet master CRUD
+  const addVehicle = useCallback(
+    (vehicle: Omit<Vehicle, 'id' | 'unitCode'> & { unitCode?: string }) => {
+      let createdCode = '';
+      const ok = persist((prev) => {
+        const unitCode = (vehicle.unitCode?.trim() || generateNextUnitCode(prev.vehicles)).toUpperCase();
+        createdCode = unitCode;
+        const next: Vehicle = {
+          ...vehicle,
+          id: generateId('VEH'),
+          unitCode,
+          plateNumber: vehicle.plateNumber.trim().toUpperCase(),
+          oldPlateNumber: vehicle.oldPlateNumber?.trim().toUpperCase() || undefined,
+        };
+        return { ...prev, vehicles: [next, ...prev.vehicles] };
+      });
+      if (ok) {
+        notify(
+          'success',
+          'Unit kendaraan ditambahkan',
+          `${createdCode} · ${vehicle.plateNumber.trim().toUpperCase()} · ${vehicle.brandModel}`
+        );
+      }
+    },
+    [notify, persist]
+  );
+
+  const updateVehicle = useCallback(
+    (vehicle: Vehicle) => {
+      const normalizedPlate = vehicle.plateNumber.trim().toUpperCase();
+      const normalizedCode = vehicle.unitCode.trim().toUpperCase();
+      const normalizedOldPlate = vehicle.oldPlateNumber?.trim().toUpperCase() || undefined;
+      const updatedVeh: Vehicle = {
+        ...vehicle,
+        unitCode: normalizedCode,
+        plateNumber: normalizedPlate,
+        oldPlateNumber: normalizedOldPlate,
+      };
+      if (
+        persist((prev) => ({
+          ...prev,
+          vehicles: prev.vehicles.map((v) => (v.id === updatedVeh.id ? updatedVeh : v)),
+          taxRecords: (prev.taxRecords ?? []).map((t) =>
+            t.vehicleId === updatedVeh.id
+              ? {
+                  ...t,
+                  unitCode: normalizedCode,
+                  plateNumber: normalizedPlate,
+                  oldPlateNumber: normalizedOldPlate ?? t.oldPlateNumber,
+                  kitchenLocation: updatedVeh.assignedUnit || t.kitchenLocation,
+                }
+              : t
+          ),
+          fleetLogs: prev.fleetLogs.map((l) =>
+            l.vehicleId === updatedVeh.id
+              ? {
+                  ...l,
+                  unitCode: normalizedCode,
+                  plateNumber: normalizedPlate,
+                }
+              : l
+          ),
+          placementMutations: (prev.placementMutations ?? []).map((m) =>
+            m.vehicleId === updatedVeh.id
+              ? {
+                  ...m,
+                  unitCode: normalizedCode,
+                  plateNumber: normalizedPlate,
+                }
+              : m
+          ),
+        }))
+      ) {
+        notify('success', 'Data kendaraan diperbarui', `${normalizedCode} · ${normalizedPlate}`);
+      }
+    },
+    [notify, persist]
+  );
+
+  const updateVehicleAvailability = useCallback(
+    (vehicleId: string, status: VehicleAvailabilityStatus) => {
+      const veh = db.vehicles.find((v) => v.id === vehicleId);
+      if (
+        persist((prev) => ({
+          ...prev,
+          vehicles: prev.vehicles.map((v) =>
+            v.id === vehicleId ? { ...v, availabilityStatus: status } : v
+          ),
+        }))
+      ) {
+        notify(
+          'success',
+          'Status unit diperbarui',
+          `${veh?.plateNumber ?? ''} -> ${status}`
+        );
+      }
+    },
+    [db.vehicles, notify, persist]
+  );
+
+  const deactivateVehicle = useCallback(
+    (id: string, reason: string): boolean => {
+      if (!isAdminOrDev(role)) {
+        notify('warning', 'Akses terbatas', 'Hanya Admin HRGA yang dapat menonaktifkan unit armada.');
+        return false;
+      }
+      const target = db.vehicles.find((v) => v.id === id);
+      if (!target) return false;
+      const counts = hrgaService.getVehicleHistoryCounts(db, id);
+      if (counts.hasActiveLoan) {
+        notify(
+          'warning',
+          'Unit sedang dipinjam',
+          `Selesaikan pengembalian unit ${target.plateNumber} terlebih dahulu sebelum menonaktifkan.`
+        );
+        return false;
+      }
+      const trimmedReason = reason.trim();
+      if (!trimmedReason) {
+        notify('error', 'Alasan wajib diisi', 'Cantumkan alasan penonaktifan / pengarsipan unit.');
+        return false;
+      }
+      const now = new Date().toISOString();
+      const auditEntry: VehicleAuditLog = {
+        id: generateId('VAUD'),
+        vehicleId: target.id,
+        plateNumber: target.plateNumber,
+        brandModel: target.brandModel,
+        action: 'Nonaktifkan',
+        reason: trimmedReason,
+        performedBy: actorName,
+        timestamp: now,
+      };
+      const ok = persist((prev) => ({
+        ...prev,
+        vehicles: prev.vehicles.map((v) =>
+          v.id === id
+            ? {
+                ...v,
+                availabilityStatus: 'Nonaktif',
+                deactivatedAt: now,
+                deactivatedBy: actorName,
+                deactivationReason: trimmedReason,
+              }
+            : v
+        ),
+        vehicleAuditLogs: [auditEntry, ...(prev.vehicleAuditLogs ?? [])].slice(0, 200),
+      }));
+      if (ok) {
+        notify(
+          'success',
+          'Unit dinonaktifkan',
+          `${target.plateNumber} diarsipkan. Riwayat di Control Card tetap tersimpan utuh.`
+        );
+      }
+      return ok;
+    },
+    [actorName, db, notify, persist, role]
+  );
+
+  const reactivateVehicle = useCallback(
+    (id: string, reason: string): boolean => {
+      if (!isAdminOrDev(role)) {
+        notify('warning', 'Akses terbatas', 'Hanya Admin HRGA yang dapat mengaktifkan kembali unit.');
+        return false;
+      }
+      const target = db.vehicles.find((v) => v.id === id);
+      if (!target) return false;
+      const trimmedReason = reason.trim() || 'Unit diaktifkan kembali untuk operasional.';
+      const now = new Date().toISOString();
+      const auditEntry: VehicleAuditLog = {
+        id: generateId('VAUD'),
+        vehicleId: target.id,
+        plateNumber: target.plateNumber,
+        brandModel: target.brandModel,
+        action: 'Aktifkan Kembali',
+        reason: trimmedReason,
+        performedBy: actorName,
+        timestamp: now,
+      };
+      const ok = persist((prev) => ({
+        ...prev,
+        vehicles: prev.vehicles.map((v) =>
+          v.id === id
+            ? {
+                ...v,
+                availabilityStatus: 'Tersedia di Garasi',
+                deactivatedAt: undefined,
+                deactivatedBy: undefined,
+                deactivationReason: undefined,
+              }
+            : v
+        ),
+        vehicleAuditLogs: [auditEntry, ...(prev.vehicleAuditLogs ?? [])].slice(0, 200),
+      }));
+      if (ok) {
+        notify(
+          'success',
+          'Unit diaktifkan kembali',
+          `${target.plateNumber} kini berstatus Tersedia di Garasi.`
+        );
+      }
+      return ok;
+    },
+    [actorName, db.vehicles, notify, persist, role]
+  );
+
+  const deleteVehicle = useCallback(
+    (id: string, reason = 'Hapus permanen unit tanpa riwayat.'): boolean => {
+      if (!isAdminOrDev(role)) {
+        notify('warning', 'Akses terbatas', 'Hanya Admin HRGA yang dapat menghapus master kendaraan.');
+        return false;
+      }
+      const target = db.vehicles.find((v) => v.id === id);
+      if (!target) return false;
+      const counts = hrgaService.getVehicleHistoryCounts(db, id);
+      if (counts.totalCount > 0) {
+        notify(
+          'error',
+          'Hapus permanen dikunci',
+          `${target.plateNumber} sudah memiliki ${counts.totalCount} riwayat. Gunakan tombol "Nonaktifkan / Arsipkan" agar data Control Card tetap utuh.`
+        );
+        return false;
+      }
+      const trimmedReason = reason.trim() || 'Hapus permanen (tanpa riwayat).';
+      const now = new Date().toISOString();
+      const auditEntry: VehicleAuditLog = {
+        id: generateId('VAUD'),
+        vehicleId: target.id,
+        plateNumber: target.plateNumber,
+        brandModel: target.brandModel,
+        action: 'Hapus Permanen',
+        reason: trimmedReason,
+        performedBy: actorName,
+        timestamp: now,
+      };
+      const ok = persist((prev) => ({
+        ...prev,
+        vehicles: prev.vehicles.filter((v) => v.id !== id),
+        vehicleAuditLogs: [auditEntry, ...(prev.vehicleAuditLogs ?? [])].slice(0, 200),
+      }));
+      if (ok) {
+        notify('success', 'Unit kendaraan dihapus permanen', `${target.plateNumber}`);
+      }
+      return ok;
+    },
+    [actorName, db, notify, persist, role]
+  );
+
+  // Tax & Legal CRUD
+  const addTaxRecord = useCallback(
+    (record: Omit<VehicleTaxRecord, 'id' | 'createdBy' | 'updatedAt'>): boolean => {
+      if (!isAdminOrDev(role)) {
+        notify('warning', 'Akses terbatas', 'Hanya Admin HRGA yang dapat menambahkan jadwal pajak & legal.');
+        return false;
+      }
+      const veh = db.vehicles.find((v) => v.id === record.vehicleId);
+      const now = new Date().toISOString();
+      const newRecord: VehicleTaxRecord = {
+        ...record,
+        id: generateId('TAX'),
+        unitCode: (record.unitCode || veh?.unitCode || '-').toUpperCase(),
+        plateNumber: (record.plateNumber || veh?.plateNumber || '-').toUpperCase(),
+        oldPlateNumber: record.oldPlateNumber?.trim().toUpperCase() || veh?.oldPlateNumber,
+        kitchenLocation: record.kitchenLocation.trim() || veh?.assignedUnit || 'Operasional Umum',
+        createdBy: actorName,
+        updatedAt: now,
+      };
+      const ok = persist((prev) => ({
+        ...prev,
+        taxRecords: [newRecord, ...(prev.taxRecords ?? [])],
+        vehicles: prev.vehicles.map((v) => {
+          if (v.id !== newRecord.vehicleId) return v;
+          return {
+            ...v,
+            stnkDueDate:
+              newRecord.annualTaxDueDate && newRecord.annualTaxDueDate > v.stnkDueDate
+                ? newRecord.annualTaxDueDate
+                : v.stnkDueDate,
+            plate5YearDueDate:
+              newRecord.stnk5YearExpiry && newRecord.stnk5YearExpiry > v.plate5YearDueDate
+                ? newRecord.stnk5YearExpiry
+                : v.plate5YearDueDate,
+          };
+        }),
+      }));
+      if (ok) {
+        notify(
+          'success',
+          'Jadwal pajak & legal ditambahkan',
+          `${newRecord.unitCode} · ${newRecord.plateNumber} (Budget ${newRecord.budgetYear})`
+        );
+      }
+      return ok;
+    },
+    [actorName, db.vehicles, notify, persist, role]
+  );
+
+  const updateTaxRecord = useCallback(
+    (record: VehicleTaxRecord): boolean => {
+      if (!isAdminOrDev(role)) {
+        notify('warning', 'Akses terbatas', 'Hanya Admin HRGA yang dapat mengubah jadwal pajak & legal.');
+        return false;
+      }
+      const now = new Date().toISOString();
+      const updated: VehicleTaxRecord = {
+        ...record,
+        unitCode: record.unitCode.trim().toUpperCase(),
+        plateNumber: record.plateNumber.trim().toUpperCase(),
+        oldPlateNumber: record.oldPlateNumber?.trim().toUpperCase() || undefined,
+        updatedAt: now,
+      };
+      const ok = persist((prev) => {
+        const nextTax = (prev.taxRecords ?? []).map((t) => (t.id === updated.id ? updated : t));
+        const unitTaxes = nextTax
+          .filter((t) => t.vehicleId === updated.vehicleId)
+          .sort((a, b) => b.annualTaxDueDate.localeCompare(a.annualTaxDueDate));
+        const latestTax = unitTaxes[0];
+        return {
+          ...prev,
+          taxRecords: nextTax,
+          vehicles: prev.vehicles.map((v) =>
+            v.id === updated.vehicleId && latestTax
+              ? {
+                  ...v,
+                  stnkDueDate: latestTax.annualTaxDueDate || v.stnkDueDate,
+                  plate5YearDueDate: latestTax.stnk5YearExpiry || v.plate5YearDueDate,
+                }
+              : v
+          ),
+        };
+      });
+      if (ok) {
+        notify('success', 'Jadwal pajak & legal diperbarui', `${updated.unitCode} · ${updated.plateNumber}`);
+      }
+      return ok;
+    },
+    [notify, persist, role]
+  );
+
+  const deleteTaxRecord = useCallback(
+    (id: string): boolean => {
+      if (!isAdminOrDev(role)) {
+        notify('warning', 'Akses terbatas', 'Hanya Admin HRGA yang dapat menghapus jadwal pajak & legal.');
+        return false;
+      }
+      const ok = persist((prev) => ({
+        ...prev,
+        taxRecords: (prev.taxRecords ?? []).filter((t) => t.id !== id),
+      }));
+      if (ok) notify('success', 'Jadwal pajak & legal dihapus');
+      return ok;
+    },
+    [notify, persist, role]
+  );
+
+  // Placement locations & mutations CRUD
+  const addPlacementLocation = useCallback(
+    (loc: Omit<PlacementLocation, 'id'>): PlacementLocation | null => {
+      if (!isAdminOrDev(role)) {
+        notify('warning', 'Akses terbatas', 'Hanya Admin HRGA yang dapat menambah master lokasi penempatan.');
+        return null;
+      }
+      const cleanName = loc.name.trim();
+      if (!cleanName) {
+        notify('error', 'Nama lokasi wajib diisi');
+        return null;
+      }
+      const norm = normalizeLocationToken(cleanName);
+      const duplicate = (db.placementLocations ?? []).some(
+        (existing) => normalizeLocationToken(existing.name) === norm
+      );
+      if (duplicate) {
+        notify('warning', 'Lokasi sudah ada', `"${cleanName}" sudah terdaftar di Master Lokasi Penempatan.`);
+        return null;
+      }
+      const created: PlacementLocation = {
+        ...loc,
+        id: generateId('PLOC'),
+        name: cleanName,
+        aliases: Array.from(
+          new Set(
+            (loc.aliases ?? [])
+              .map((a) => a.trim())
+              .filter((a) => a.length > 0 && normalizeLocationToken(a) !== norm)
+          )
+        ),
+        address: loc.address?.trim() || undefined,
+        isActive: loc.isActive ?? true,
+      };
+      const ok = persist((prev) => ({
+        ...prev,
+        placementLocations: [...(prev.placementLocations ?? []), created],
+      }));
+      if (ok) {
+        notify('success', 'Lokasi penempatan ditambahkan', `${created.name} (${created.group})`);
+        return created;
+      }
+      return null;
+    },
+    [db.placementLocations, notify, persist, role]
+  );
+
+  const updatePlacementLocation = useCallback(
+    (loc: PlacementLocation): boolean => {
+      if (!isAdminOrDev(role)) {
+        notify('warning', 'Akses terbatas', 'Hanya Admin HRGA yang dapat mengubah lokasi penempatan.');
+        return false;
+      }
+      const cleanName = loc.name.trim();
+      if (!cleanName) {
+        notify('error', 'Nama lokasi wajib diisi');
+        return false;
+      }
+      const existing = (db.placementLocations ?? []).find((l) => l.id === loc.id);
+      if (!existing) return false;
+      const oldNorm = normalizeLocationToken(existing.name);
+      const newNorm = normalizeLocationToken(cleanName);
+      const updated: PlacementLocation = {
+        ...loc,
+        name: cleanName,
+        aliases: Array.from(
+          new Set(
+            (loc.aliases ?? [])
+              .map((a) => a.trim())
+              .filter((a) => a.length > 0 && normalizeLocationToken(a) !== newNorm)
+          )
+        ),
+        address: loc.address?.trim() || undefined,
+      };
+      const ok = persist((prev) => ({
+        ...prev,
+        placementLocations: (prev.placementLocations ?? []).map((l) =>
+          l.id === updated.id ? updated : l
+        ),
+        vehicles:
+          oldNorm !== newNorm
+            ? prev.vehicles.map((v) =>
+                normalizeLocationToken(v.assignedUnit) === oldNorm
+                  ? { ...v, assignedUnit: cleanName }
+                  : v
+              )
+            : prev.vehicles,
+        taxRecords:
+          oldNorm !== newNorm
+            ? (prev.taxRecords ?? []).map((t) =>
+                normalizeLocationToken(t.kitchenLocation) === oldNorm
+                  ? { ...t, kitchenLocation: cleanName }
+                  : t
+              )
+            : prev.taxRecords,
+      }));
+      if (ok) {
+        notify('success', 'Lokasi penempatan diperbarui', updated.name);
+      }
+      return ok;
+    },
+    [db.placementLocations, notify, persist, role]
+  );
+
+  const deletePlacementLocation = useCallback(
+    (id: string): boolean => {
+      if (!isAdminOrDev(role)) {
+        notify('warning', 'Akses terbatas', 'Hanya Admin HRGA yang dapat menghapus lokasi penempatan.');
+        return false;
+      }
+      const target = (db.placementLocations ?? []).find((l) => l.id === id);
+      if (!target) return false;
+      const targetNorm = normalizeLocationToken(target.name);
+      const usedCount = db.vehicles.filter(
+        (v) => normalizeLocationToken(v.assignedUnit) === targetNorm
+      ).length;
+      if (usedCount > 0) {
+        notify(
+          'warning',
+          'Lokasi masih digunakan',
+          `${usedCount} unit masih ditempatkan di "${target.name}". Mutasikan unit terlebih dahulu.`
+        );
+        return false;
+      }
+      const ok = persist((prev) => ({
+        ...prev,
+        placementLocations: (prev.placementLocations ?? []).filter((l) => l.id !== id),
+      }));
+      if (ok) {
+        notify('success', 'Lokasi penempatan dihapus', target.name);
+      }
+      return ok;
+    },
+    [db.placementLocations, db.vehicles, notify, persist, role]
+  );
+
+  const submitPlacementMutation = useCallback(
+    (payload: {
+      vehicleIds: string[];
+      toLocation: string;
+      createLocationGroup?: Exclude<PlacementGroup, 'Belum Ditempatkan'>;
+      effectiveDate: string;
+      reason: string;
+      targetStatus: PlacementStatus;
+      picName: string;
+      notes?: string;
+    }): boolean => {
+      const uniqueIds = Array.from(new Set(payload.vehicleIds.filter(Boolean)));
+      const cleanTo = payload.toLocation.trim();
+      const cleanReason = payload.reason.trim();
+      const cleanPic = payload.picName.trim();
+      if (uniqueIds.length === 0) {
+        notify('error', 'Pilih minimal 1 unit', 'Tambahkan kendaraan yang akan dimutasi.');
+        return false;
+      }
+      if (!cleanTo) {
+        notify('error', 'Lokasi tujuan wajib diisi');
+        return false;
+      }
+      if (!cleanReason) {
+        notify('error', 'Alasan mutasi wajib diisi');
+        return false;
+      }
+      if (!cleanPic) {
+        notify('error', 'PIC / Penanggung jawab wajib diisi');
+        return false;
+      }
+
+      const canAutoApprove = isAdminOrDev(role);
+      const now = new Date().toISOString();
+      const year = new Date().getFullYear();
+
+      const ok = persist((prev) => {
+        const existingLocations = prev.placementLocations ?? [];
+        const destNorm = normalizeLocationToken(cleanTo);
+        let nextLocations = existingLocations;
+        let resolvedToLocation = cleanTo;
+
+        const matchedLoc = existingLocations.find(
+          (l) =>
+            normalizeLocationToken(l.name) === destNorm ||
+            (l.aliases ?? []).some((a) => normalizeLocationToken(a) === destNorm)
+        );
+        if (matchedLoc) {
+          resolvedToLocation = matchedLoc.name;
+        } else if (payload.createLocationGroup && canAutoApprove) {
+          const newLoc: PlacementLocation = {
+            id: generateId('PLOC'),
+            name: cleanTo,
+            group: payload.createLocationGroup,
+            aliases: [],
+            isActive: true,
+          };
+          nextLocations = [...existingLocations, newLoc];
+          resolvedToLocation = newLoc.name;
+        }
+
+        const existingMutations = prev.placementMutations ?? [];
+        const seqBase = existingMutations.length;
+        const vehMap = new Map(prev.vehicles.map((v) => [v.id, v]));
+        const newMutations: VehiclePlacementMutation[] = [];
+
+        uniqueIds.forEach((vehId, idx) => {
+          const veh = vehMap.get(vehId);
+          if (!veh) return;
+          const seq = String(seqBase + idx + 1).padStart(3, '0');
+          newMutations.push({
+            id: generateId('PMUT'),
+            mutationCode: `MUT-${year}-${seq}`,
+            vehicleId: veh.id,
+            unitCode: veh.unitCode,
+            plateNumber: veh.plateNumber,
+            fromLocation: veh.assignedUnit || 'Belum Ditempatkan',
+            toLocation: resolvedToLocation,
+            effectiveDate: payload.effectiveDate || getTodayIsoDate(),
+            reason: cleanReason,
+            targetStatus: payload.targetStatus,
+            picName: cleanPic,
+            notes: payload.notes?.trim() || undefined,
+            status: canAutoApprove ? 'Disetujui' : 'Menunggu Verifikasi',
+            requestedBy: actorName,
+            createdAt: now,
+            ...(canAutoApprove ? { approvedBy: actorName, approvedAt: now } : {}),
+          });
+        });
+
+        const updatedVehicles = canAutoApprove
+          ? prev.vehicles.map((v) =>
+              uniqueIds.includes(v.id)
+                ? {
+                    ...v,
+                    assignedUnit: resolvedToLocation,
+                    placementStartDate: payload.effectiveDate || getTodayIsoDate(),
+                    placementStatus: payload.targetStatus,
+                    locationNeedsVerification: false,
+                    rawImportedLocation: undefined,
+                  }
+                : v
+            )
+          : prev.vehicles;
+
+        const updatedTaxRecords = canAutoApprove
+          ? (prev.taxRecords ?? []).map((t) =>
+              uniqueIds.includes(t.vehicleId)
+                ? { ...t, kitchenLocation: resolvedToLocation, updatedAt: now }
+                : t
+            )
+          : prev.taxRecords;
+
+        return {
+          ...prev,
+          placementLocations: nextLocations,
+          placementMutations: [...newMutations, ...existingMutations],
+          vehicles: updatedVehicles,
+          taxRecords: updatedTaxRecords,
+        };
+      });
+
+      if (ok) {
+        notify(
+          canAutoApprove ? 'success' : 'info',
+          canAutoApprove ? 'Mutasi penempatan berhasil' : 'Pengajuan mutasi terkirim',
+          canAutoApprove
+            ? `${uniqueIds.length} unit dipindahkan ke ${cleanTo} (${payload.targetStatus}).`
+            : `${uniqueIds.length} unit menunggu verifikasi Admin HRGA untuk pindah ke ${cleanTo}.`
+        );
+      }
+      return ok;
+    },
+    [actorName, notify, persist, role]
+  );
+
+  const approvePlacementMutation = useCallback(
+    (id: string): boolean => {
+      if (!isAdminOrDev(role)) {
+        notify('warning', 'Akses terbatas', 'Hanya Admin HRGA yang dapat menyetujui mutasi penempatan.');
+        return false;
+      }
+      const target = (db.placementMutations ?? []).find((m) => m.id === id);
+      if (!target) return false;
+      if (target.status !== 'Menunggu Verifikasi') {
+        notify('info', 'Status sudah diproses', `Mutasi ${target.mutationCode} sudah berstatus ${target.status}.`);
+        return false;
+      }
+      const now = new Date().toISOString();
+      const ok = persist((prev) => ({
+        ...prev,
+        placementMutations: (prev.placementMutations ?? []).map((m) =>
+          m.id === id
+            ? {
+                ...m,
+                status: 'Disetujui',
+                approvedBy: actorName,
+                approvedAt: now,
+                rejectionReason: undefined,
+              }
+            : m
+        ),
+        vehicles: prev.vehicles.map((v) =>
+          v.id === target.vehicleId
+            ? {
+                ...v,
+                assignedUnit: target.toLocation,
+                placementStartDate: target.effectiveDate,
+                placementStatus: target.targetStatus,
+                locationNeedsVerification: false,
+                rawImportedLocation: undefined,
+              }
+            : v
+        ),
+        taxRecords: (prev.taxRecords ?? []).map((t) =>
+          t.vehicleId === target.vehicleId
+            ? { ...t, kitchenLocation: target.toLocation, updatedAt: now }
+            : t
+        ),
+      }));
+      if (ok) {
+        notify(
+          'success',
+          'Mutasi disetujui',
+          `${target.unitCode} (${target.plateNumber}) dipindahkan ke ${target.toLocation}.`
+        );
+      }
+      return ok;
+    },
+    [actorName, db.placementMutations, notify, persist, role]
+  );
+
+  const rejectPlacementMutation = useCallback(
+    (id: string, reason: string): boolean => {
+      if (!isAdminOrDev(role)) {
+        notify('warning', 'Akses terbatas', 'Hanya Admin HRGA yang dapat menolak mutasi penempatan.');
+        return false;
+      }
+      const target = (db.placementMutations ?? []).find((m) => m.id === id);
+      if (!target) return false;
+      if (target.status !== 'Menunggu Verifikasi') return false;
+      const now = new Date().toISOString();
+      const cleanReason = reason.trim() || 'Ditolak oleh Admin HRGA.';
+      const ok = persist((prev) => ({
+        ...prev,
+        placementMutations: (prev.placementMutations ?? []).map((m) =>
+          m.id === id
+            ? {
+                ...m,
+                status: 'Ditolak',
+                approvedBy: actorName,
+                approvedAt: now,
+                rejectionReason: cleanReason,
+              }
+            : m
+        ),
+      }));
+      if (ok) {
+        notify('info', 'Mutasi ditolak', `${target.mutationCode} · ${cleanReason}`);
+      }
+      return ok;
+    },
+    [actorName, db.placementMutations, notify, persist, role]
+  );
+
+  const verifyVehicleLocation = useCallback(
+    (vehicleId: string, canonicalLocation: string, status?: PlacementStatus): boolean => {
+      if (!isAdminOrDev(role)) {
+        notify('warning', 'Akses terbatas', 'Hanya Admin HRGA yang dapat memverifikasi lokasi unit.');
+        return false;
+      }
+      const target = db.vehicles.find((v) => v.id === vehicleId);
+      if (!target) return false;
+      const cleanLoc = canonicalLocation.trim();
+      if (!cleanLoc) {
+        notify('error', 'Lokasi penempatan wajib dipilih');
+        return false;
+      }
+      const now = new Date().toISOString();
+      const today = getTodayIsoDate();
+      const nextStatus: PlacementStatus = status ?? target.placementStatus ?? 'Aktif';
+      const oldLoc = target.assignedUnit || target.rawImportedLocation || 'Belum Ditempatkan';
+      const changedLocation = normalizeLocationToken(oldLoc) !== normalizeLocationToken(cleanLoc);
+
+      const ok = persist((prev) => {
+        const existingMutations = prev.placementMutations ?? [];
+        const newMutations = changedLocation
+          ? [
+              {
+                id: generateId('PMUT'),
+                mutationCode: `MUT-${new Date().getFullYear()}-${String(existingMutations.length + 1).padStart(3, '0')}`,
+                vehicleId: target.id,
+                unitCode: target.unitCode,
+                plateNumber: target.plateNumber,
+                fromLocation: oldLoc,
+                toLocation: cleanLoc,
+                effectiveDate: today,
+                reason: 'Verifikasi / Harmonisasi Lokasi',
+                targetStatus: nextStatus,
+                picName: actorName,
+                notes: target.rawImportedLocation
+                  ? `Teks mentah import: "${target.rawImportedLocation}"`
+                  : undefined,
+                status: 'Disetujui' as const,
+                requestedBy: actorName,
+                createdAt: now,
+                approvedBy: actorName,
+                approvedAt: now,
+              },
+              ...existingMutations,
+            ]
+          : existingMutations;
+
+        return {
+          ...prev,
+          vehicles: prev.vehicles.map((v) =>
+            v.id === vehicleId
+              ? {
+                  ...v,
+                  assignedUnit: cleanLoc,
+                  placementStartDate: changedLocation ? today : (v.placementStartDate || today),
+                  placementStatus: nextStatus,
+                  locationNeedsVerification: false,
+                  rawImportedLocation: undefined,
+                }
+              : v
+          ),
+          taxRecords: (prev.taxRecords ?? []).map((t) =>
+            t.vehicleId === vehicleId
+              ? { ...t, kitchenLocation: cleanLoc, updatedAt: now }
+              : t
+          ),
+          placementMutations: newMutations,
+        };
+      });
+
+      if (ok) {
+        notify(
+          'success',
+          'Lokasi unit diverifikasi',
+          `${target.unitCode} (${target.plateNumber}) → ${cleanLoc}`
+        );
+      }
+      return ok;
+    },
+    [actorName, db.vehicles, notify, persist, role]
+  );
+
+  // Fleet log CRUD
+  const addFleetLog = useCallback(
+    (log: Omit<FleetLog, 'id' | 'createdAt' | 'updatedAt' | 'createdBy'>): boolean => {
+      const now = new Date().toISOString();
+      const veh = db.vehicles.find((v) => v.id === log.vehicleId);
+      const requestedDocStatus: ServiceDocumentStatus =
+        log.documentStatus ??
+        (log.status === 'Selesai / Disetujui' ? 'Selesai (PP & History)' : 'PP Rencana');
+      const documentStatus: ServiceDocumentStatus =
+        role === 'field' ? 'PP Rencana' : requestedDocStatus;
+      let status: TicketStatus =
+        role === 'field' && log.status === 'Selesai / Disetujui'
+          ? 'Menunggu Verifikasi'
+          : log.status;
+      if (documentStatus === 'Selesai (PP & History)' && isAdminOrDev(role)) {
+        status = 'Selesai / Disetujui';
+      }
+      const newLog: FleetLog = {
+        ...log,
+        unitCode: log.unitCode || veh?.unitCode,
+        plateNumber: log.plateNumber || veh?.plateNumber,
+        workDescription: log.workDescription?.trim() || log.notes,
+        documentStatus,
+        status,
+        id: generateId('FLG'),
+        createdBy: actorName,
+        createdAt: now,
+        updatedAt: now,
+        ...(status === 'Selesai / Disetujui' ? { approvedBy: actorName, approvedAt: now } : {}),
+      };
+      const ok = persist((prev) => ({
+        ...prev,
+        fleetLogs: [newLog, ...prev.fleetLogs],
+        vehicles: prev.vehicles.map((v) =>
+          v.id === newLog.vehicleId && newLog.odometerKm > v.lastOdometerKm
+            ? { ...v, lastOdometerKm: newLog.odometerKm }
+            : v
+        ),
+      }));
+      if (ok) {
+        notify(
+          'success',
+          'Catatan armada tersimpan',
+          `${newLog.recordType} · ${newLog.documentStatus ?? newLog.status}`
+        );
+      }
+      return ok;
+    },
+    [actorName, db.vehicles, notify, persist, role]
+  );
+
+  const updateFleetLog = useCallback(
+    (log: FleetLog): boolean => {
+      const existing = db.fleetLogs.find((item) => item.id === log.id);
+      if (existing) {
+        const perm = hrgaService.canEditRecord(existing.status, role);
+        if (!perm.allowed) {
+          notify('warning', 'Data terkunci', perm.reason);
+          return false;
+        }
+      }
+      const now = new Date().toISOString();
+      const documentStatus: ServiceDocumentStatus =
+        log.documentStatus ??
+        (log.status === 'Selesai / Disetujui' ? 'Selesai (PP & History)' : 'PP Rencana');
+      const updated: FleetLog = {
+        ...log,
+        documentStatus,
+        updatedAt: now,
+        updatedBy: actorName,
+        ...(log.status === 'Selesai / Disetujui' && !log.approvedBy
+          ? { approvedBy: actorName, approvedAt: now }
+          : {}),
+      };
+      const ok = persist((prev) => ({
+        ...prev,
+        fleetLogs: prev.fleetLogs.map((l) => (l.id === updated.id ? updated : l)),
+      }));
+      if (ok) notify('success', 'Catatan armada diperbarui');
+      return ok;
+    },
+    [actorName, db.fleetLogs, notify, persist, role]
+  );
+
+  const updateFleetLogStatus = useCallback(
+    (id: string, status: TicketStatus): boolean => {
+      const target = db.fleetLogs.find((l) => l.id === id);
+      if (!target) return false;
+      const perm = hrgaService.canEditRecord(target.status, role);
+      if (!perm.allowed) {
+        notify('warning', 'Perubahan ditolak', perm.reason);
+        return false;
+      }
+      if (status === 'Selesai / Disetujui' && !isAdminOrDev(role)) {
+        notify(
+          'warning',
+          'Perlu persetujuan Admin',
+          'Hanya Admin / Manajer HRGA yang dapat menyetujui status Selesai / Disetujui.'
+        );
+        return false;
+      }
+      const now = new Date().toISOString();
+      const documentStatus: ServiceDocumentStatus =
+        status === 'Selesai / Disetujui' ? 'Selesai (PP & History)' : 'PP Rencana';
+      const ok = persist((prev) => ({
+        ...prev,
+        fleetLogs: prev.fleetLogs.map((l) =>
+          l.id === id
+            ? {
+                ...l,
+                status,
+                documentStatus,
+                updatedAt: now,
+                updatedBy: actorName,
+                ...(status === 'Selesai / Disetujui'
+                  ? { approvedBy: actorName, approvedAt: now }
+                  : { approvedBy: undefined, approvedAt: undefined }),
+              }
+            : l
+        ),
+      }));
+      if (ok) notify('success', 'Status diperbarui', `Menjadi "${status}" (${documentStatus})`);
+      return ok;
+    },
+    [actorName, db.fleetLogs, notify, persist, role]
+  );
+
+  const updateFleetLogDocumentStatus = useCallback(
+    (id: string, documentStatus: ServiceDocumentStatus): boolean => {
+      if (!isAdminOrDev(role)) {
+        notify(
+          'warning',
+          'Akses terbatas',
+          'Hanya Admin / Manajer HRGA yang dapat mengubah status dokumen PP.'
+        );
+        return false;
+      }
+      const target = db.fleetLogs.find((l) => l.id === id);
+      if (!target) return false;
+      const now = new Date().toISOString();
+      const nextStatus: TicketStatus =
+        documentStatus === 'Selesai (PP & History)' ? 'Selesai / Disetujui' : 'Menunggu Verifikasi';
+      const ok = persist((prev) => ({
+        ...prev,
+        fleetLogs: prev.fleetLogs.map((l) =>
+          l.id === id
+            ? {
+                ...l,
+                documentStatus,
+                status: nextStatus,
+                updatedAt: now,
+                updatedBy: actorName,
+                ...(documentStatus === 'Selesai (PP & History)'
+                  ? { approvedBy: actorName, approvedAt: now }
+                  : { approvedBy: undefined, approvedAt: undefined }),
+              }
+            : l
+        ),
+      }));
+      if (ok) notify('success', 'Status dokumen diperbarui', `Menjadi "${documentStatus}"`);
+      return ok;
+    },
+    [actorName, db.fleetLogs, notify, persist, role]
+  );
+
+  const deleteFleetLog = useCallback(
+    (id: string): boolean => {
+      const target = db.fleetLogs.find((l) => l.id === id);
+      if (!target) return false;
+      const perm = hrgaService.canDeleteRecord(target.status, role);
+      if (!perm.allowed) {
+        notify('error', 'Penghapusan dikunci', perm.reason);
+        return false;
+      }
+      const ok = persist((prev) => ({
+        ...prev,
+        fleetLogs: prev.fleetLogs.filter((l) => l.id !== id),
+      }));
+      if (ok) notify('success', 'Catatan armada dihapus');
+      return ok;
+    },
+    [db.fleetLogs, notify, persist, role]
+  );
+
+  // Vehicle Loans CRUD
+  const addVehicleLoan = useCallback(
+    (
+      loan: Omit<VehicleLoan, 'id' | 'loanCode' | 'status' | 'createdBy' | 'createdAt' | 'updatedAt'>
+    ): boolean => {
+      const now = new Date().toISOString();
+      const year = new Date().getFullYear();
+      const seq = String(db.vehicleLoans.length + 1).padStart(3, '0');
+      const newLoan: VehicleLoan = {
+        ...loan,
+        id: generateId('LON'),
+        loanCode: `PMJ-${year}-${seq}`,
+        status: 'Aktif',
+        createdBy: actorName,
+        createdAt: now,
+        updatedAt: now,
+      };
+      const veh = db.vehicles.find((v) => v.id === loan.vehicleId);
+      const ok = persist((prev) => ({
+        ...prev,
+        vehicleLoans: [newLoan, ...prev.vehicleLoans],
+        vehicles: prev.vehicles.map((v) =>
+          v.id === loan.vehicleId
+            ? {
+                ...v,
+                availabilityStatus: 'Sedang Dipinjam',
+                lastOdometerKm: Math.max(v.lastOdometerKm, loan.startKm),
+              }
+            : v
+        ),
+      }));
+      if (ok) {
+        notify(
+          'success',
+          'Peminjaman unit dicatat',
+          `${newLoan.loanCode} · ${veh?.plateNumber ?? ''} kini berstatus Sedang Dipinjam.`
+        );
+      }
+      return ok;
+    },
+    [actorName, db.vehicleLoans.length, db.vehicles, notify, persist]
+  );
+
+  const completeVehicleLoan = useCallback(
+    (
+      loanId: string,
+      payload: {
+        returnDateTime: string;
+        endKm: number;
+        returnCondition: 'Baik' | 'Ada Kendala Ringan' | 'Rusak / Perlu Servis';
+        returnNotes?: string;
+        returnPhotoDataUrl?: string;
+        returnPhotoName?: string;
+        nextVehicleStatus: VehicleAvailabilityStatus;
+      }
+    ): boolean => {
+      const target = db.vehicleLoans.find((l) => l.id === loanId);
+      if (!target) return false;
+      if (payload.endKm < target.startKm) {
+        notify('error', 'Validasi KM gagal', 'KM akhir tidak boleh lebih kecil dari KM awal.');
+        return false;
+      }
+      const distanceKm = payload.endKm - target.startKm;
+      const now = new Date().toISOString();
+      const ok = persist((prev) => ({
+        ...prev,
+        vehicleLoans: prev.vehicleLoans.map((l) =>
+          l.id === loanId
+            ? {
+                ...l,
+                returnDateTime: payload.returnDateTime,
+                endKm: payload.endKm,
+                distanceKm,
+                returnCondition: payload.returnCondition,
+                returnNotes: payload.returnNotes,
+                returnPhotoDataUrl: payload.returnPhotoDataUrl,
+                returnPhotoName: payload.returnPhotoName,
+                status: 'Selesai',
+                returnedBy: actorName,
+                updatedAt: now,
+              }
+            : l
+        ),
+        vehicles: prev.vehicles.map((v) =>
+          v.id === target.vehicleId
+            ? {
+                ...v,
+                availabilityStatus: payload.nextVehicleStatus,
+                lastOdometerKm: Math.max(v.lastOdometerKm, payload.endKm),
+              }
+            : v
+        ),
+      }));
+      if (ok) {
+        notify(
+          'success',
+          'Pengembalian unit selesai',
+          `${target.loanCode} · Jarak tempuh ${distanceKm.toLocaleString('id-ID')} km. Status unit: ${payload.nextVehicleStatus}.`
+        );
+      }
+      return ok;
+    },
+    [actorName, db.vehicleLoans, notify, persist]
+  );
+
+  const deleteVehicleLoan = useCallback(
+    (loanId: string): boolean => {
+      const target = db.vehicleLoans.find((l) => l.id === loanId);
+      if (!target) return false;
+      if (target.status === 'Selesai' && role === 'field') {
+        notify('error', 'Penghapusan dikunci', 'Riwayat peminjaman selesai hanya dapat dihapus oleh Admin HRGA.');
+        return false;
+      }
+      const ok = persist((prev) => ({
+        ...prev,
+        vehicleLoans: prev.vehicleLoans.filter((l) => l.id !== loanId),
+        vehicles:
+          target.status === 'Aktif'
+            ? prev.vehicles.map((v) =>
+                v.id === target.vehicleId ? { ...v, availabilityStatus: 'Tersedia di Garasi' } : v
+              )
+            : prev.vehicles,
+      }));
+      if (ok) notify('success', 'Log peminjaman dihapus', target.loanCode);
+      return ok;
+    },
+    [db.vehicleLoans, notify, persist, role]
+  );
+
+  // Spare key audit
+  const recordSpareKeyAudit = useCallback(
+    (items: SpareKeyBatchItem[], date = getTodayIsoDate()): boolean => {
+      if (items.length === 0) return false;
+      const nowIso = new Date().toISOString();
+      const newLogs: SpareKeyAuditLog[] = items.map((item) => ({
+        id: generateId('KEY'),
+        date,
+        vehicleId: item.vehicleId,
+        status: item.status,
+        storageLocation: item.storageLocation.trim() || 'Brankas HRGA',
+        checkedBy: actorName,
+        notes: item.notes.trim() || '-',
+        createdAt: nowIso,
+      }));
+      const itemMap = new Map(items.map((i) => [i.vehicleId, i]));
+
+      const ok = persist((prev) => ({
+        ...prev,
+        spareKeyLogs: [...newLogs, ...prev.spareKeyLogs],
+        vehicles: prev.vehicles.map((v) => {
+          const upd = itemMap.get(v.id);
+          if (!upd) return v;
+          return {
+            ...v,
+            spareKeyState: upd.status,
+            spareKeyStatus: stateToLegacySpareKeyStatus(upd.status),
+            spareKeyLocation: upd.storageLocation.trim() || v.spareKeyLocation,
+            spareKeyLastChecked: date,
+            spareKeyCheckedBy: actorName,
+          };
+        }),
+      }));
+
+      if (ok) {
+        const missingCount = items.filter((i) => i.status !== 'Ada').length;
+        notify(
+          missingCount > 0 ? 'warning' : 'success',
+          'Audit kunci cadangan tersimpan',
+          `${items.length} unit diperiksa${missingCount > 0 ? `, ${missingCount} unit berstatus Tidak Ada / Hilang.` : '.'}`
+        );
+      }
+      return ok;
+    },
+    [actorName, notify, persist]
+  );
+
+  // Location & Category CRUD
+  const addLocation = useCallback(
+    (loc: Omit<BuildingLocation, 'id'>) => {
+      const next: BuildingLocation = { ...loc, id: generateId('LOC') };
+      if (persist((prev) => ({ ...prev, locations: [...prev.locations, next] }))) {
+        notify('success', 'Lokasi gedung ditambahkan', next.name);
+      }
+    },
+    [notify, persist]
+  );
+
+  const updateLocation = useCallback(
+    (loc: BuildingLocation) => {
+      if (
+        persist((prev) => ({
+          ...prev,
+          locations: prev.locations.map((l) => (l.id === loc.id ? loc : l)),
+        }))
+      ) {
+        notify('success', 'Lokasi gedung diperbarui', loc.name);
+      }
+    },
+    [notify, persist]
+  );
+
+  const deleteLocation = useCallback(
+    (id: string) => {
+      if (!isAdminOrDev(role)) {
+        notify('warning', 'Akses terbatas', 'Hanya Admin HRGA yang dapat menghapus lokasi.');
+        return;
+      }
+      if (persist((prev) => ({ ...prev, locations: prev.locations.filter((l) => l.id !== id) }))) {
+        notify('success', 'Lokasi gedung dihapus');
+      }
+    },
+    [notify, persist, role]
+  );
+
+  const addCategory = useCallback(
+    (cat: Omit<AssetCategory, 'id'>) => {
+      const next: AssetCategory = { ...cat, id: generateId('CAT') };
+      if (persist((prev) => ({ ...prev, categories: [...prev.categories, next] }))) {
+        notify('success', 'Kategori perbaikan ditambahkan', next.name);
+      }
+    },
+    [notify, persist]
+  );
+
+  const updateCategory = useCallback(
+    (cat: AssetCategory) => {
+      if (
+        persist((prev) => ({
+          ...prev,
+          categories: prev.categories.map((c) => (c.id === cat.id ? cat : c)),
+        }))
+      ) {
+        notify('success', 'Kategori diperbarui', cat.name);
+      }
+    },
+    [notify, persist]
+  );
+
+  const deleteCategory = useCallback(
+    (id: string) => {
+      if (!isAdminOrDev(role)) {
+        notify('warning', 'Akses terbatas', 'Hanya Admin HRGA yang dapat menghapus kategori.');
+        return;
+      }
+      if (persist((prev) => ({ ...prev, categories: prev.categories.filter((c) => c.id !== id) }))) {
+        notify('success', 'Kategori dihapus');
+      }
+    },
+    [notify, persist, role]
+  );
+
+  // Building ticket CRUD
+  const addBuildingTicket = useCallback(
+    (
+      ticket: Omit<BuildingTicket, 'id' | 'ticketCode' | 'createdAt' | 'updatedAt' | 'reportedBy'>
+    ): boolean => {
+      const now = new Date().toISOString();
+      const year = new Date().getFullYear();
+      const seq = String(db.buildingTickets.length + 15).padStart(3, '0');
+      const status: TicketStatus =
+        role === 'field' && ticket.status === 'Selesai / Disetujui'
+          ? 'Menunggu Verifikasi'
+          : ticket.status;
+      const newTicket: BuildingTicket = {
+        ...ticket,
+        status,
+        id: generateId('BLD'),
+        ticketCode: `BLD-${year}-${seq}`,
+        reportedBy: actorName,
+        createdAt: now,
+        updatedAt: now,
+        ...(status === 'Selesai / Disetujui' ? { approvedBy: actorName, approvedAt: now } : {}),
+      };
+      const ok = persist((prev) => ({
+        ...prev,
+        buildingTickets: [newTicket, ...prev.buildingTickets],
+      }));
+      if (ok) {
+        notify('success', 'Laporan kerusakan dibuat', `${newTicket.ticketCode} · ${newTicket.title}`);
+      }
+      return ok;
+    },
+    [actorName, db.buildingTickets.length, notify, persist, role]
+  );
+
+  const updateBuildingTicket = useCallback(
+    (ticket: BuildingTicket): boolean => {
+      const existing = db.buildingTickets.find((t) => t.id === ticket.id);
+      if (existing) {
+        const perm = hrgaService.canEditRecord(existing.status, role);
+        if (!perm.allowed) {
+          notify('warning', 'Tiket terkunci', perm.reason);
+          return false;
+        }
+      }
+      const now = new Date().toISOString();
+      const nextStatus: TicketStatus =
+        role === 'field' && ticket.status === 'Selesai / Disetujui'
+          ? 'Menunggu Verifikasi'
+          : ticket.status;
+      const updated: BuildingTicket = {
+        ...ticket,
+        status: nextStatus,
+        updatedAt: now,
+        updatedBy: actorName,
+        ...(nextStatus === 'Selesai / Disetujui' && !ticket.approvedBy
+          ? { approvedBy: actorName, approvedAt: now }
+          : {}),
+      };
+      const ok = persist((prev) => ({
+        ...prev,
+        buildingTickets: prev.buildingTickets.map((t) => (t.id === updated.id ? updated : t)),
+      }));
+      if (ok) notify('success', 'Tiket perbaikan diperbarui', updated.ticketCode);
+      return ok;
+    },
+    [actorName, db.buildingTickets, notify, persist, role]
+  );
+
+  const updateBuildingTicketStatus = useCallback(
+    (id: string, status: TicketStatus, resolutionNotes?: string): boolean => {
+      const target = db.buildingTickets.find((t) => t.id === id);
+      if (!target) return false;
+      const perm = hrgaService.canEditRecord(target.status, role);
+      if (!perm.allowed) {
+        notify('warning', 'Tiket terkunci', perm.reason);
+        return false;
+      }
+      if (status === 'Selesai / Disetujui' && !isAdminOrDev(role)) {
+        notify(
+          'warning',
+          'Perlu persetujuan Admin',
+          'Staf lapangan hanya dapat mengubah status hingga "Menunggu Verifikasi".'
+        );
+        return false;
+      }
+      const now = new Date().toISOString();
+      const ok = persist((prev) => ({
+        ...prev,
+        buildingTickets: prev.buildingTickets.map((t) =>
+          t.id === id
+            ? {
+                ...t,
+                status,
+                resolutionNotes: resolutionNotes ?? t.resolutionNotes,
+                updatedAt: now,
+                updatedBy: actorName,
+                ...(status === 'Selesai / Disetujui'
+                  ? { approvedBy: actorName, approvedAt: now }
+                  : { approvedBy: undefined, approvedAt: undefined }),
+              }
+            : t
+        ),
+      }));
+      if (ok) notify('success', 'Status tiket diperbarui', `${target.ticketCode} -> ${status}`);
+      return ok;
+    },
+    [actorName, db.buildingTickets, notify, persist, role]
+  );
+
+  const deleteBuildingTicket = useCallback(
+    (id: string): boolean => {
+      const target = db.buildingTickets.find((t) => t.id === id);
+      if (!target) return false;
+      const perm = hrgaService.canDeleteRecord(target.status, role);
+      if (!perm.allowed) {
+        notify('error', 'Penghapusan dikunci', perm.reason);
+        return false;
+      }
+      const ok = persist((prev) => ({
+        ...prev,
+        buildingTickets: prev.buildingTickets.filter((t) => t.id !== id),
+      }));
+      if (ok) notify('success', 'Tiket perbaikan dihapus', target.ticketCode);
+      return ok;
+    },
+    [db.buildingTickets, notify, persist, role]
+  );
+
+  // Import Excel/CSV
+  const commitImport = useCallback(
+    (
+      datasetType: ImportDatasetType,
+      rows: ParsedImportRow[],
+      duplicatePolicy: DuplicatePolicy,
+      meta?: { fileName: string; datasetLabel: string; unmappedColumns: string[] }
+    ): ImportApplySummary | null => {
+      if (!isAdminOrDev(role)) {
+        notify('warning', 'Akses terbatas', 'Import database hanya tersedia pada Mode Admin HRGA.');
+        return null;
+      }
+      let summaryResult: ImportApplySummary | null = null;
+      const ok = persist((prev) => {
+        const res = applyImportRows(prev, datasetType, rows, duplicatePolicy, actorName);
+        summaryResult = res.summary;
+        const auditEntry: ImportAuditLog = {
+          id: generateId('IMP'),
+          timestamp: new Date().toISOString(),
+          datasetType,
+          datasetLabel: meta?.datasetLabel ?? datasetType,
+          fileName: meta?.fileName ?? 'file-import',
+          inserted: res.summary.inserted,
+          updated: res.summary.updated,
+          skipped: res.summary.skipped,
+          errors: res.summary.errors,
+          unmappedColumns: meta?.unmappedColumns ?? [],
+          importedBy: actorName,
+        };
+        return {
+          ...res.nextDb,
+          importLogs: [auditEntry, ...(prev.importLogs ?? [])].slice(0, 100),
+        };
+      });
+      if (ok && summaryResult) {
+        const s: ImportApplySummary = summaryResult;
+        notify(
+          'success',
+          'Import data selesai',
+          `Berhasil menambahkan ${s.inserted} data, memperbarui ${s.updated}, melewati ${s.skipped}${s.errors > 0 ? `, ${s.errors} baris error diabaikan.` : '.'}`
+        );
+      }
+      return summaryResult;
+    },
+    [actorName, notify, persist, role]
+  );
+
+  const appendSystemAuditLog = useCallback(
+    (
+      action: SystemAuditLog['action'],
+      details: string,
+      actorOverride?: AuthSession | null
+    ) => {
+      const actor = actorOverride ?? activeDevSession;
+      if (!actor || actor.user.role !== 'developer') return;
+      const entry: SystemAuditLog = {
+        id: generateId('SAUD'),
+        timestamp: new Date().toISOString(),
+        action,
+        details,
+        status: 'success',
+        performedBy: formatActorIdentity(actor.user),
+        performedRole: 'DEVELOPER',
+      };
+      persist((prev) => ({
+        ...prev,
+        systemAuditLogs: [entry, ...(prev.systemAuditLogs ?? [])].slice(0, 150),
+      }));
+    },
+    [activeDevSession, persist]
+  );
+
+  const updateSettings = useCallback(
+    (settings: AppSettings) => {
+      // Strip connection/GAS fields so clients (Admin HRGA / Field) can never modify API config
+      if (
+        persist((prev) => ({
+          ...prev,
+          settings: {
+            ...prev.settings,
+            organizationName: settings.organizationName,
+            reminderDaysStnk: settings.reminderDaysStnk,
+            reminderDaysSpareKey: settings.reminderDaysSpareKey,
+          },
+        }))
+      ) {
+        notify('success', 'Pengaturan umum tersimpan');
+      }
+    },
+    [notify, persist]
+  );
+
+  const updateDeveloperConnectionSettings = useCallback(
+    (patch: {
+      activeAdapter: 'local' | 'rest';
+      apiEndpointUrl: string;
+      apiAuthToken: string;
+    }): boolean => {
+      if (!activeDevSession) {
+        notify(
+          'error',
+          'Akses ditolak',
+          'Hanya role DEVELOPER yang dapat mengubah konfigurasi koneksi API / GAS.'
+        );
+        return false;
+      }
+      const prevAdapter = db.settings.activeAdapter;
+      const entry: SystemAuditLog = {
+        id: generateId('SAUD'),
+        timestamp: new Date().toISOString(),
+        action:
+          prevAdapter !== patch.activeAdapter ? 'GANTI_MODE' : 'KONFIGURASI_API',
+        details: `Mode: ${patch.activeAdapter === 'rest' ? 'LIVE (GAS/REST)' : 'SANDBOX LOKAL'} · Endpoint: ${patch.apiEndpointUrl || '(kosong)'} · API Key: ${patch.apiAuthToken ? 'Diatur' : 'Kosong'}`,
+        status: 'success',
+        performedBy: formatActorIdentity(activeDevSession.user),
+        performedRole: 'DEVELOPER',
+      };
+      const ok = persist((prev) => ({
+        ...prev,
+        settings: {
+          ...prev.settings,
+          activeAdapter: patch.activeAdapter,
+          apiEndpointUrl: patch.apiEndpointUrl,
+          apiAuthToken: patch.apiAuthToken,
+        },
+        systemAuditLogs: [entry, ...(prev.systemAuditLogs ?? [])].slice(0, 150),
+      }));
+      if (ok) {
+        notify('success', 'Konfigurasi koneksi disimpan', 'Tercatat di System Audit Log.');
+      }
+      return ok;
+    },
+    [activeDevSession, db.settings.activeAdapter, notify, persist]
+  );
+
+  const runDeveloperApiAction = useCallback(
+    async (
+      action: ApiActionType,
+      endpointUrl: string,
+      apiKey: string
+    ): Promise<ApiActionResult> => {
+      if (!activeDevSession) {
+        const msg = 'Akses ditolak: aksi koneksi database hanya diizinkan untuk role DEVELOPER.';
+        notify('error', 'Akses ditolak', msg);
+        return { ok: false, message: msg };
+      }
+
+      let result: ApiActionResult;
+      try {
+        if (action === 'ping') {
+          result = await apiService.ping(endpointUrl, activeDevSession, apiKey);
+        } else if (action === 'setup') {
+          result = await apiService.setupDatabase(endpointUrl, activeDevSession, apiKey);
+        } else if (action === 'pull') {
+          const pullRes = await apiService.pullDatabase(endpointUrl, activeDevSession, apiKey);
+          result = pullRes;
+          if (pullRes.ok && pullRes.data) {
+            const pulled = pullRes.data;
+            persist((prev) => ({
+              ...prev,
+              vehicles: Array.isArray(pulled.vehicles) ? pulled.vehicles : prev.vehicles,
+              taxRecords: Array.isArray(pulled.taxRecords) ? pulled.taxRecords : prev.taxRecords,
+              fleetLogs: Array.isArray(pulled.fleetLogs) ? pulled.fleetLogs : prev.fleetLogs,
+              vehicleLoans: Array.isArray(pulled.vehicleLoans)
+                ? pulled.vehicleLoans
+                : prev.vehicleLoans,
+              spareKeyLogs: Array.isArray(pulled.spareKeyLogs)
+                ? pulled.spareKeyLogs
+                : prev.spareKeyLogs,
+              locations: Array.isArray(pulled.locations) ? pulled.locations : prev.locations,
+              categories: Array.isArray(pulled.categories) ? pulled.categories : prev.categories,
+              buildingTickets: Array.isArray(pulled.buildingTickets)
+                ? pulled.buildingTickets
+                : prev.buildingTickets,
+              importLogs: Array.isArray(pulled.importLogs) ? pulled.importLogs : prev.importLogs,
+              vehicleAuditLogs: Array.isArray(pulled.vehicleAuditLogs)
+                ? pulled.vehicleAuditLogs
+                : prev.vehicleAuditLogs,
+              placementLocations: Array.isArray(pulled.placementLocations)
+                ? pulled.placementLocations
+                : prev.placementLocations,
+              placementMutations: Array.isArray(pulled.placementMutations)
+                ? pulled.placementMutations
+                : prev.placementMutations,
+            }));
+          }
+        } else {
+          result = await apiService.pushDatabase(endpointUrl, db, activeDevSession, apiKey);
+        }
+      } catch (err) {
+        result = {
+          ok: false,
+          message: err instanceof Error ? err.message : 'Gagal menjalankan aksi API.',
+        };
+      }
+
+      const actionMap: Record<ApiActionType, SystemAuditLog['action']> = {
+        ping: 'PING_KONEKSI',
+        setup: 'AUTO_SETUP_DB',
+        pull: 'PULL_SINKRONISASI',
+        push: 'PUSH_SINKRONISASI',
+      };
+      const entry: SystemAuditLog = {
+        id: generateId('SAUD'),
+        timestamp: new Date().toISOString(),
+        action: actionMap[action],
+        details: result.message,
+        status: result.ok ? 'success' : 'error',
+        performedBy: formatActorIdentity(activeDevSession.user),
+        performedRole: 'DEVELOPER',
+      };
+
+      persist((prev) => ({
+        ...prev,
+        settings: {
+          ...prev.settings,
+          lastConnectionTest:
+            action === 'ping'
+              ? {
+                  ok: result.ok,
+                  message: result.message,
+                  testedAt: new Date().toISOString(),
+                }
+              : prev.settings.lastConnectionTest,
+        },
+        systemAuditLogs: [entry, ...(prev.systemAuditLogs ?? [])].slice(0, 150),
+      }));
+
+      notify(
+        result.ok ? 'success' : 'error',
+        result.ok ? `Aksi ${action.toUpperCase()} Berhasil` : `Aksi ${action.toUpperCase()} Gagal`,
+        result.message
+      );
+      return result;
+    },
+    [activeDevSession, db, notify, persist]
+  );
+
+  const resetSandboxData = useCallback(() => {
+    if (!activeDevSession) {
+      notify(
+        'error',
+        'Akses ditolak',
+        'Reset Data Sandbox hanya diizinkan untuk role DEVELOPER.'
+      );
+      return;
+    }
+    try {
+      const fresh = hrgaService.resetSandbox();
+      const entry: SystemAuditLog = {
+        id: generateId('SAUD'),
+        timestamp: new Date().toISOString(),
+        action: 'RESET_SANDBOX',
+        details: 'Seluruh data operasional sandbox dikembalikan ke data awal.',
+        status: 'success',
+        performedBy: formatActorIdentity(activeDevSession.user),
+        performedRole: 'DEVELOPER',
+      };
+      const withAudit: HrgaDatabase = {
+        ...fresh,
+        systemAuditLogs: [entry, ...(db.systemAuditLogs ?? [])].slice(0, 150),
+      };
+      hrgaService.saveDatabase(withAudit);
+      setDb(withAudit);
+      notify('success', 'Data sandbox direset', 'Seluruh data dummy awal telah dipulihkan.');
+    } catch {
+      notify('error', 'Gagal mereset data');
+    }
+  }, [activeDevSession, db.systemAuditLogs, notify]);
+
+  const value: HrgaContextValue = {
+    db,
+    session,
+    devSession,
+    currentUser,
+    authReady,
+    devConsoleOpen,
+    openDevConsole,
+    closeDevConsole,
+    login,
+    logout,
+    loginDeveloperMaintenance,
+    logoutDeveloperMaintenance,
+    refreshSessionUser,
+    role,
+    activePage,
+    navigate,
+    fleetNavTarget,
+    clearFleetNavTarget,
+    goToVehicle,
+    goToFleetLoans,
+    buildingNavTarget,
+    clearBuildingNavTarget,
+    goToBuildingReport,
+    dueAlerts,
+    spareKeyAlerts,
+    toasts,
+    notify,
+    dismissToast,
+    addVehicle,
+    updateVehicle,
+    updateVehicleAvailability,
+    deactivateVehicle,
+    reactivateVehicle,
+    deleteVehicle,
+    addTaxRecord,
+    updateTaxRecord,
+    deleteTaxRecord,
+    addPlacementLocation,
+    updatePlacementLocation,
+    deletePlacementLocation,
+    submitPlacementMutation,
+    approvePlacementMutation,
+    rejectPlacementMutation,
+    verifyVehicleLocation,
+    addFleetLog,
+    updateFleetLog,
+    updateFleetLogStatus,
+    updateFleetLogDocumentStatus,
+    deleteFleetLog,
+    addVehicleLoan,
+    completeVehicleLoan,
+    deleteVehicleLoan,
+    recordSpareKeyAudit,
+    addLocation,
+    updateLocation,
+    deleteLocation,
+    addCategory,
+    updateCategory,
+    deleteCategory,
+    addBuildingTicket,
+    updateBuildingTicket,
+    updateBuildingTicketStatus,
+    deleteBuildingTicket,
+    commitImport,
+    updateSettings,
+    updateDeveloperConnectionSettings,
+    runDeveloperApiAction,
+    appendSystemAuditLog,
+    resetSandboxData,
+  };
+
+  return <HrgaContext.Provider value={value}>{children}</HrgaContext.Provider>;
+}
+
+export function useHrga(): HrgaContextValue {
+  const ctx = useContext(HrgaContext);
+  if (!ctx) throw new Error('useHrga must be used inside HrgaProvider');
+  return ctx;
+}
