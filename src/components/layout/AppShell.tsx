@@ -17,6 +17,7 @@ import { useHrga } from '../../context/HrgaContext';
 import type { NavPage } from '../../types/hrga';
 import { getRoleLabel, getRoleShortLabel, isAdminOrDev, isDeveloper } from '../../utils/permissions';
 import { savePersistedUiState } from '../../utils/sessionState';
+import { isDemoMode } from '../../utils/appConfig';
 
 const NAV_ITEMS: Array<{
   id: NavPage;
@@ -57,8 +58,7 @@ export function AppShell({ children }: AppShellProps) {
     spareKeyAlerts,
     goToVehicle,
     goToBuildingReport,
-    openDevConsole,
-    devSession,
+    notify,
   } = useHrga();
 
   const isDev = isDeveloper(role);
@@ -75,7 +75,15 @@ export function AppShell({ children }: AppShellProps) {
           type="button"
           onClick={() => {
             const firstId = db.vehicles[0]?.id;
-            if (firstId) goToVehicle(firstId, true);
+            if (firstId) {
+              goToVehicle(firstId, true);
+            } else if (canApprove) {
+              savePersistedUiState({ settingsTab: 'import' });
+              navigate('settings');
+              notify('info', 'Belum ada unit armada', 'Silakan import data Excel/CSV atau tambahkan unit armada terlebih dahulu.');
+            } else {
+              notify('info', 'Belum ada unit armada', 'Menunggu Admin HRGA menambahkan data armada.');
+            }
           }}
           className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-blue-800 hover:bg-blue-900 text-white text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors"
         >
@@ -237,32 +245,15 @@ export function AppShell({ children }: AppShellProps) {
                 <p className="text-xs font-medium text-slate-700 leading-tight">
                   {db.settings.activeAdapter === 'rest'
                     ? 'Endpoint API Aktif'
-                    : 'Mode Sandbox Lokal'}
+                    : isDemoMode
+                      ? 'Mode Sandbox Lokal'
+                      : 'Penyimpanan Lokal'}
                 </p>
                 <p className="text-xs text-slate-500 truncate mt-0.5">
                   {db.settings.organizationName}
                 </p>
               </div>
             </div>
-            {!isDev && (
-              <button
-                type="button"
-                onClick={openDevConsole}
-                title={
-                  devSession
-                    ? 'Buka Konsol Maintenance (Sesi Developer aktif)'
-                    : 'Mode Maintenance (Khusus Developer)'
-                }
-                className={`p-1.5 rounded border shrink-0 cursor-pointer transition-colors ${
-                  devSession
-                    ? 'border-slate-800 bg-slate-900 text-blue-200 hover:bg-slate-800'
-                    : 'border-slate-200 bg-white text-slate-400 hover:text-slate-800 hover:border-slate-300'
-                }`}
-                aria-label="Mode Maintenance Developer"
-              >
-                <Terminal className="w-3.5 h-3.5" />
-              </button>
-            )}
           </div>
         </div>
       </aside>
@@ -307,11 +298,17 @@ export function AppShell({ children }: AppShellProps) {
               <p className="text-[11px] text-slate-500 flex items-center gap-1.5 mt-0.5">
                 <span>{getRoleShortLabel(role)}</span>
                 <span aria-hidden="true">·</span>
-                <span>{db.settings.activeAdapter === 'rest' ? 'Mode API' : 'Sandbox Lokal'}</span>
+                <span>
+                  {db.settings.activeAdapter === 'rest'
+                    ? 'Mode API'
+                    : isDemoMode
+                      ? 'Sandbox Lokal'
+                      : 'Penyimpanan Lokal'}
+                </span>
               </p>
             </div>
             <div className="flex items-center gap-1.5 shrink-0">
-              {isDev ? (
+              {isDev && (
                 <button
                   type="button"
                   onClick={() => {
@@ -323,20 +320,6 @@ export function AppShell({ children }: AppShellProps) {
                 >
                   <Terminal className="w-3.5 h-3.5" />
                   Dev
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={openDevConsole}
-                  className={`inline-flex items-center p-1.5 rounded-md border cursor-pointer ${
-                    devSession
-                      ? 'border-slate-800 bg-slate-900 text-blue-200'
-                      : 'border-slate-200 bg-white text-slate-400 hover:text-slate-800'
-                  }`}
-                  title="Mode Maintenance (Khusus Developer)"
-                  aria-label="Mode Maintenance Developer"
-                >
-                  <Terminal className="w-3.5 h-3.5" />
                 </button>
               )}
               <button

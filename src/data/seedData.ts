@@ -1,7 +1,39 @@
 import type { HrgaDatabase } from '../types/hrga';
 import { getRelativeIsoDate } from '../utils/format';
+import { ENV_API_ENDPOINT_URL } from '../utils/appConfig';
 
 export const SEED_VERSION = 4;
+
+/**
+ * Clean empty database used in Live / Production mode (isDemoMode === false).
+ * Contains zero dummy vehicles, service logs, loans, tickets, or fake history.
+ */
+export function createEmptyDatabase(): HrgaDatabase {
+  return {
+    version: SEED_VERSION,
+    vehicles: [],
+    taxRecords: [],
+    fleetLogs: [],
+    vehicleLoans: [],
+    spareKeyLogs: [],
+    locations: [],
+    categories: [],
+    buildingTickets: [],
+    placementLocations: [],
+    placementMutations: [],
+    importLogs: [],
+    vehicleAuditLogs: [],
+    systemAuditLogs: [],
+    settings: {
+      organizationName: 'Operasional HRGA',
+      reminderDaysStnk: 30,
+      reminderDaysSpareKey: 30,
+      activeAdapter: ENV_API_ENDPOINT_URL ? 'rest' : 'local',
+      apiEndpointUrl: ENV_API_ENDPOINT_URL,
+      apiAuthToken: '',
+    },
+  };
+}
 
 const MONTH_NAMES_ID = [
   'Januari',

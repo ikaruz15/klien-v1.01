@@ -13,6 +13,8 @@ import {
 } from 'lucide-react';
 import { useHrga } from '../../context/HrgaContext';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
+import { isDemoMode } from '../../utils/appConfig';
+import { isValidRestEndpoint } from '../../services/authService';
 
 interface DeveloperConsolePanelProps {
   /** Compact mode when rendered inside Maintenance Overlay over a client session */
@@ -116,6 +118,12 @@ export function DeveloperConsolePanel({ inOverlay = false }: DeveloperConsolePan
           {inOverlay ? 'Overlay Maintenance' : 'Mode Developer'}
         </span>
       </div>
+
+      {!isValidRestEndpoint(db.settings) && (
+        <div className="bg-amber-50 border border-amber-200 rounded-md px-4 py-3 text-xs text-amber-950">
+          <strong>Endpoint GAS belum terhubung.</strong> Aplikasi berjalan dalam mode lokal tanpa mewajibkan <span className="font-mono">VITE_API_ENDPOINT</span>, dan login awal/darurat akun <strong>Developer</strong> tetap aktif sampai URL Google Apps Script dipasang dan diuji.
+        </div>
+      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         {/* Main API / GAS Config Form */}
@@ -331,12 +339,16 @@ export function DeveloperConsolePanel({ inOverlay = false }: DeveloperConsolePan
           </div>
         </form>
 
-        {/* Sandbox Reset Card (Developer Only) */}
+        {/* Sandbox / Production Reset Card (Developer Only) */}
         <aside className="lg:col-span-4 bg-white border border-slate-200 rounded-md p-5 space-y-4">
           <div>
-            <h3 className="text-sm font-semibold text-slate-900">Data Sandbox &amp; Reset</h3>
+            <h3 className="text-sm font-semibold text-slate-900">
+              {isDemoMode ? 'Data Sandbox & Reset' : 'Data Operasional & Reset'}
+            </h3>
             <p className="text-xs text-slate-600 mt-1 leading-relaxed">
-              Pulihkan seluruh database uji coba lokal ke data awal. Tindakan ini dicatat ke Audit Log dengan label DEVELOPER.
+              {isDemoMode
+                ? 'Pulihkan seluruh database uji coba lokal ke data awal. Tindakan ini dicatat ke Audit Log dengan label DEVELOPER.'
+                : 'Kosongkan seluruh data operasional lokal kembali ke kondisi awal bersih tanpa data contoh. Tindakan ini dicatat ke Audit Log dengan label DEVELOPER.'}
             </p>
           </div>
 
@@ -354,7 +366,7 @@ export function DeveloperConsolePanel({ inOverlay = false }: DeveloperConsolePan
             className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-md border border-red-300 bg-white hover:bg-red-50 text-xs sm:text-sm font-medium text-red-700 cursor-pointer"
           >
             <RotateCcw className="w-4 h-4" />
-            Reset Data Sandbox
+            {isDemoMode ? 'Reset Data Sandbox' : 'Kosongkan Data Operasional'}
           </button>
         </aside>
       </div>
@@ -410,9 +422,13 @@ export function DeveloperConsolePanel({ inOverlay = false }: DeveloperConsolePan
 
       <ConfirmDialog
         open={resetConfirmOpen}
-        title="Reset Seluruh Data Sandbox?"
-        description="Seluruh unit, log servis, peminjaman, audit kunci, dan tiket bangunan di browser akan dikembalikan ke data awal. Tindakan ini tercatat pada Audit Log DEVELOPER."
-        confirmLabel="Ya, Reset Sandbox"
+        title={isDemoMode ? 'Reset Seluruh Data Sandbox?' : 'Kosongkan Seluruh Data Operasional?'}
+        description={
+          isDemoMode
+            ? 'Seluruh unit, log servis, peminjaman, audit kunci, dan tiket bangunan di browser akan dikembalikan ke data awal. Tindakan ini tercatat pada Audit Log DEVELOPER.'
+            : 'Seluruh unit, log servis, peminjaman, audit kunci, dan tiket bangunan di penyimpanan lokal akan dihapus hingga bersih. Tindakan ini tercatat pada Audit Log DEVELOPER.'
+        }
+        confirmLabel={isDemoMode ? 'Ya, Reset Sandbox' : 'Ya, Kosongkan Data'}
         tone="danger"
         onCancel={() => setResetConfirmOpen(false)}
         onConfirm={() => {

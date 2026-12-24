@@ -1,7 +1,12 @@
 import type { HrgaDatabase, SpareKeyState, Vehicle } from '../types/hrga';
-import { createSeedDatabase } from '../data/seedData';
+import { createEmptyDatabase, createSeedDatabase } from '../data/seedData';
+import { isDemoMode } from '../utils/appConfig';
 
-const STORAGE_KEY = 'hrga_ops_sandbox_db_v1';
+const STORAGE_KEY = isDemoMode ? 'hrga_ops_sandbox_db_v1' : 'hrga_ops_db_v1';
+
+function createInitialDatabase(): HrgaDatabase {
+  return isDemoMode ? createSeedDatabase() : createEmptyDatabase();
+}
 
 function inferSpareKeyState(v: Partial<Vehicle>): SpareKeyState {
   if (v.spareKeyState === 'Ada' || v.spareKeyState === 'Tidak Ada' || v.spareKeyState === 'Hilang') {
@@ -48,7 +53,7 @@ function migrateVehicle(v: Partial<Vehicle>, fallback: Vehicle | undefined, idx:
       v.spareKeyLocation ?? fallback?.spareKeyLocation ?? 'Brankas HRGA',
     spareKeyLastChecked: v.spareKeyLastChecked ?? fallback?.spareKeyLastChecked,
     spareKeyCheckedBy: v.spareKeyCheckedBy ?? fallback?.spareKeyCheckedBy,
-    assignedUnit: v.assignedUnit ?? fallback?.assignedUnit ?? 'Operasional Umum',
+    assignedUnit: v.assignedUnit ?? fallback?.assignedUnit ?? 'Belum Ditempatkan',
     placementStartDate: v.placementStartDate ?? fallback?.placementStartDate,
     placementStatus: v.placementStatus ?? fallback?.placementStatus,
     locationNeedsVerification: v.locationNeedsVerification,
@@ -81,33 +86,34 @@ function deriveMonthName(iso: string): string {
 }
 
 /**
- * LocalStorage persistence adapter used in Sandbox / Demo mode.
- * Safely migrates v1/v2/v3 stored databases so existing user records remain intact.
+ * LocalStorage persistence adapter.
+ * In production mode (isDemoMode === false), it NEVER auto-seeds dummy data
+ * and keeps missing collections cleanly empty.
  */
 export const storageAdapter = {
   load(): HrgaDatabase {
     try {
       const raw = window.localStorage.getItem(STORAGE_KEY);
       if (!raw) {
-        const seed = createSeedDatabase();
-        this.save(seed);
-        return seed;
+        const initial = createInitialDatabase();
+        this.save(initial);
+        return initial;
       }
       const parsed = JSON.parse(raw) as Partial<HrgaDatabase>;
       if (!parsed || !Array.isArray(parsed.vehicles) || !parsed.settings) {
-        const seed = createSeedDatabase();
-        this.save(seed);
-        return seed;
+        const initial = createInitialDatabase();
+        this.save(initial);
+        return initial;
       }
-      const seedDefaults = createSeedDatabase();
-      const seedVehMap = new Map(seedDefaults.vehicles.map((v) => [v.id, v]));
+      const defaults = createInitialDatabase();
+      const defaultVehMap = new Map(defaults.vehicles.map((v) => [v.id, v]));
       const migratedVehicles = parsed.vehicles.map((v, idx) =>
-        migrateVehicle(v, seedVehMap.get(v.id), idx)
+        migrateVehicle(v, defaultVehMap.get(v.id), idx)
       );
       const vehById = new Map(migratedVehicles.map((v) => [v.id, v]));
-      const seedTaxByVeh = new Map(seedDefaults.taxRecords.map((t) => [t.vehicleId, t]));
+      const defaultTaxByVeh = new Map(defaults.taxRecords.map((t) => [t.vehicleId, t]));
 
-      const migratedTaxRecords = Array.isArray(parsed.taxRecords) && parsed.taxRecords.length > 0
+      const migratedTaxRecords = Array.isArray(parsed.taxRecords)
         ? parsed.taxRecords.map((t) => {
             const v = vehById.get(t.vehicleId);
             return {
@@ -118,28 +124,30 @@ export const storageAdapter = {
               kitchenLocation: t.kitchenLocation || v?.assignedUnit || '-',
             };
           })
-        : migratedVehicles.map((v) => {
-            const seedTax = seedTaxByVeh.get(v.id);
-            if (seedTax) return seedTax;
-            return {
-              id: `tax-mig-${v.id}`,
-              vehicleId: v.id,
-              unitCode: v.unitCode,
-              plateNumber: v.plateNumber,
-              oldPlateNumber: v.oldPlateNumber,
-              stnk5YearExpiry: v.plate5YearDueDate,
-              annualTaxDueDate: v.stnkDueDate,
-              taxBudgetAmount: 0,
-              requestMonth: deriveMonthName(v.stnkDueDate),
-              budgetYear: Number(v.stnkDueDate.slice(0, 4)) || new Date().getFullYear(),
-              kitchenLocation: v.assignedUnit,
-              createdBy: 'Migrasi Sistem',
-              updatedAt: new Date().toISOString(),
-            };
-          });
+        : isDemoMode
+          ? migratedVehicles.map((v) => {
+              const seedTax = defaultTaxByVeh.get(v.id);
+              if (seedTax) return seedTax;
+              return {
+                id: `tax-mig-${v.id}`,
+                vehicleId: v.id,
+                unitCode: v.unitCode,
+                plateNumber: v.plateNumber,
+                oldPlateNumber: v.oldPlateNumber,
+                stnk5YearExpiry: v.plate5YearDueDate,
+                annualTaxDueDate: v.stnkDueDate,
+                taxBudgetAmount: 0,
+                requestMonth: deriveMonthName(v.stnkDueDate),
+                budgetYear: Number(v.stnkDueDate.slice(0, 4)) || new Date().getFullYear(),
+                kitchenLocation: v.assignedUnit,
+                createdBy: 'Migrasi Sistem',
+                updatedAt: new Date().toISOString(),
+              };
+            })
+          : [];
 
       const migratedFleetLogs = (
-        Array.isArray(parsed.fleetLogs) ? parsed.fleetLogs : seedDefaults.fleetLogs
+        Array.isArray(parsed.fleetLogs) ? parsed.fleetLogs : defaults.fleetLogs
       ).map((l) => {
         const v = vehById.get(l.vehicleId);
         return {
@@ -153,45 +161,44 @@ export const storageAdapter = {
         };
       });
 
-      const migratedPlacementLocations =
-        Array.isArray(parsed.placementLocations) && parsed.placementLocations.length > 0
-          ? parsed.placementLocations
-          : seedDefaults.placementLocations;
+      const migratedPlacementLocations = Array.isArray(parsed.placementLocations)
+        ? parsed.placementLocations
+        : defaults.placementLocations;
 
       const migratedPlacementMutations = Array.isArray(parsed.placementMutations)
         ? parsed.placementMutations
-        : seedDefaults.placementMutations;
+        : defaults.placementMutations;
 
       return {
-        version: seedDefaults.version,
+        version: defaults.version,
         vehicles: migratedVehicles,
         taxRecords: migratedTaxRecords,
         fleetLogs: migratedFleetLogs,
         vehicleLoans: Array.isArray(parsed.vehicleLoans)
           ? parsed.vehicleLoans
-          : seedDefaults.vehicleLoans,
+          : defaults.vehicleLoans,
         spareKeyLogs: Array.isArray(parsed.spareKeyLogs)
           ? parsed.spareKeyLogs
-          : seedDefaults.spareKeyLogs,
-        locations: Array.isArray(parsed.locations) ? parsed.locations : seedDefaults.locations,
-        categories: Array.isArray(parsed.categories) ? parsed.categories : seedDefaults.categories,
+          : defaults.spareKeyLogs,
+        locations: Array.isArray(parsed.locations) ? parsed.locations : defaults.locations,
+        categories: Array.isArray(parsed.categories) ? parsed.categories : defaults.categories,
         buildingTickets: Array.isArray(parsed.buildingTickets)
           ? parsed.buildingTickets
-          : seedDefaults.buildingTickets,
+          : defaults.buildingTickets,
         placementLocations: migratedPlacementLocations,
         placementMutations: migratedPlacementMutations,
         importLogs: Array.isArray(parsed.importLogs) ? parsed.importLogs : [],
         vehicleAuditLogs: Array.isArray(parsed.vehicleAuditLogs) ? parsed.vehicleAuditLogs : [],
         systemAuditLogs: Array.isArray(parsed.systemAuditLogs) ? parsed.systemAuditLogs : [],
         settings: {
-          ...seedDefaults.settings,
+          ...defaults.settings,
           ...parsed.settings,
           reminderDaysSpareKey:
-            parsed.settings.reminderDaysSpareKey ?? seedDefaults.settings.reminderDaysSpareKey,
+            parsed.settings.reminderDaysSpareKey ?? defaults.settings.reminderDaysSpareKey,
         },
       };
     } catch {
-      return createSeedDatabase();
+      return createInitialDatabase();
     }
   },
 
@@ -209,8 +216,8 @@ export const storageAdapter = {
   },
 
   reset(): HrgaDatabase {
-    const seed = createSeedDatabase();
-    this.save(seed);
-    return seed;
+    const fresh = createInitialDatabase();
+    this.save(fresh);
+    return fresh;
   },
 };

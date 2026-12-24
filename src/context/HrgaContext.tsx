@@ -42,6 +42,7 @@ import {
 import { generateId, getTodayIsoDate } from '../utils/format';
 import { getRoleLabel, isAdminOrDev } from '../utils/permissions';
 import { normalizeLocationToken } from '../utils/placement';
+import { isDemoMode } from '../utils/appConfig';
 import {
   loadPersistedUiState,
   savePersistedUiState,
@@ -298,9 +299,17 @@ export function HrgaProvider({ children }: { children: ReactNode }) {
         : null;
 
   const openDevConsole = useCallback(() => {
+    if (!activeDevSession) {
+      notify(
+        'error',
+        'Akses ditolak',
+        'Konsol Developer hanya dapat diakses oleh akun ber-role DEVELOPER.'
+      );
+      return;
+    }
     setDevConsoleOpen(true);
     savePersistedUiState({ devConsoleOpen: true });
-  }, []);
+  }, [activeDevSession, notify]);
 
   const closeDevConsole = useCallback(() => {
     setDevConsoleOpen(false);
@@ -318,7 +327,7 @@ export function HrgaProvider({ children }: { children: ReactNode }) {
       setSession(nextSession);
       savePersistedUiState({
         role: nextSession.user.role,
-        loginMode: requireDeveloper ? 'developer' : 'client',
+        loginMode: 'client',
       });
       notify(
         'success',
@@ -2019,7 +2028,7 @@ export function HrgaProvider({ children }: { children: ReactNode }) {
       notify(
         'error',
         'Akses ditolak',
-        'Reset Data Sandbox hanya diizinkan untuk role DEVELOPER.'
+        'Operasi reset data hanya diizinkan untuk role DEVELOPER.'
       );
       return;
     }
@@ -2029,7 +2038,9 @@ export function HrgaProvider({ children }: { children: ReactNode }) {
         id: generateId('SAUD'),
         timestamp: new Date().toISOString(),
         action: 'RESET_SANDBOX',
-        details: 'Seluruh data operasional sandbox dikembalikan ke data awal.',
+        details: isDemoMode
+          ? 'Seluruh data operasional sandbox dikembalikan ke data awal.'
+          : 'Seluruh data operasional dikosongkan ke kondisi awal bersih.',
         status: 'success',
         performedBy: formatActorIdentity(activeDevSession.user),
         performedRole: 'DEVELOPER',
@@ -2040,7 +2051,13 @@ export function HrgaProvider({ children }: { children: ReactNode }) {
       };
       hrgaService.saveDatabase(withAudit);
       setDb(withAudit);
-      notify('success', 'Data sandbox direset', 'Seluruh data dummy awal telah dipulihkan.');
+      notify(
+        'success',
+        isDemoMode ? 'Data sandbox direset' : 'Data operasional dikosongkan',
+        isDemoMode
+          ? 'Seluruh data dummy awal telah dipulihkan.'
+          : 'Penyimpanan lokal telah dikembalikan ke kondisi bersih tanpa data dummy.'
+      );
     } catch {
       notify('error', 'Gagal mereset data');
     }

@@ -1,16 +1,14 @@
 import { useState } from 'react';
 import { AlertCircle, ArrowLeft, Eye, EyeOff, Loader2, LogOut, Terminal } from 'lucide-react';
 import { useHrga } from '../../context/HrgaContext';
-import { SANDBOX_DEV_DEMO_HINT } from '../../services/authService';
 import { DeveloperConsolePanel } from './DeveloperConsolePanel';
 
 /**
- * Full-screen maintenance overlay allowing a Developer to inspect & configure
- * GAS/API connections during a client demo without disrupting the client's session.
+ * Full-screen maintenance overlay strictly accessible when a Developer session is active.
  */
 export function DevMaintenanceOverlay() {
   const {
-    db,
+    role,
     devConsoleOpen,
     devSession,
     closeDevConsole,
@@ -25,8 +23,7 @@ export function DevMaintenanceOverlay() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   if (!devConsoleOpen) return null;
-
-  const isLocalSandbox = db.settings.activeAdapter !== 'rest';
+  if (role !== 'developer' && devSession?.user.role !== 'developer') return null;
 
   async function handleDevLogin(e: React.FormEvent) {
     e.preventDefault();
@@ -81,13 +78,13 @@ export function DevMaintenanceOverlay() {
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-white text-slate-900 hover:bg-slate-100 text-xs font-medium cursor-pointer"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
-            Kembali ke Sesi Klien
+            Kembali
           </button>
         </div>
       </header>
 
       <div className="flex-1 w-full max-w-6xl mx-auto p-4 lg:p-8">
-        {!devSession ? (
+        {!devSession && role !== 'developer' ? (
           <div className="max-w-sm mx-auto mt-8 space-y-4">
             <form
               onSubmit={handleDevLogin}
@@ -98,7 +95,7 @@ export function DevMaintenanceOverlay() {
                   Verifikasi Akses Developer
                 </h2>
                 <p className="text-xs text-slate-500 mt-1">
-                  Sesi kerja klien tetap berjalan di latar belakang dan tidak akan terganggu.
+                  Masukkan kredensial role Developer untuk membuka konsol sistem.
                 </p>
               </div>
 
@@ -122,7 +119,7 @@ export function DevMaintenanceOverlay() {
                   autoFocus
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
-                  placeholder="developer"
+                  placeholder="Masukkan username"
                   className="w-full h-10 px-3 rounded-md border border-slate-300 bg-white text-sm text-slate-900"
                 />
               </div>
@@ -137,7 +134,7 @@ export function DevMaintenanceOverlay() {
                     required
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Masukkan password developer"
+                    placeholder="Masukkan password"
                     className="w-full h-10 pl-3 pr-10 rounded-md border border-slate-300 bg-white text-sm text-slate-900"
                   />
                   <button
@@ -160,28 +157,6 @@ export function DevMaintenanceOverlay() {
                 Buka Konsol Developer
               </button>
             </form>
-
-            {isLocalSandbox && (
-              <div className="bg-white border border-slate-200 rounded-md p-4 text-xs flex items-center justify-between gap-2">
-                <div>
-                  <p className="font-medium text-slate-800">Akun Dev Sandbox</p>
-                  <p className="font-mono text-slate-500 mt-0.5">
-                    {SANDBOX_DEV_DEMO_HINT.username} / {SANDBOX_DEV_DEMO_HINT.code}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setUsername(SANDBOX_DEV_DEMO_HINT.username);
-                    setPassword(SANDBOX_DEV_DEMO_HINT.code);
-                    setErrorMsg(null);
-                  }}
-                  className="px-2.5 py-1 rounded border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-700 font-medium cursor-pointer"
-                >
-                  Isi
-                </button>
-              </div>
-            )}
           </div>
         ) : (
           <DeveloperConsolePanel inOverlay />

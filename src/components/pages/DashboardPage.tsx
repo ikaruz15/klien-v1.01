@@ -5,7 +5,11 @@ import {
   Car,
   CheckCircle2,
   ClipboardPlus,
+  Database,
+  FileSpreadsheet,
   KeyRound,
+  Plus,
+  Terminal,
   Wrench,
 } from 'lucide-react';
 import { useHrga } from '../../context/HrgaContext';
@@ -19,7 +23,8 @@ import {
 } from '../../utils/format';
 import { StatusBadge } from '../ui/StatusBadge';
 import { SpareKeyBadge } from '../ui/UnitBadges';
-import { getRoleLabel, isAdminOrDev } from '../../utils/permissions';
+import { getRoleLabel, isAdminOrDev, isDeveloper } from '../../utils/permissions';
+import { savePersistedUiState } from '../../utils/sessionState';
 
 export function DashboardPage() {
   const {
@@ -56,6 +61,8 @@ export function DashboardPage() {
 
   const vehicleMap = new Map(db.vehicles.map((v) => [v.id, v]));
   const locationMap = new Map(db.locations.map((l) => [l.id, l]));
+  const isDatabaseEmpty =
+    db.vehicles.length === 0 && db.fleetLogs.length === 0 && db.buildingTickets.length === 0;
 
   return (
     <div className="space-y-6">
@@ -81,6 +88,77 @@ export function DashboardPage() {
         </button>
       </div>
 
+      {/* Clean Empty State / First-Run Onboarding (Production) */}
+      {isDatabaseEmpty && (
+        <section className="bg-white border border-slate-200 rounded-md p-6 sm:p-8">
+          <div className="flex flex-col sm:flex-row sm:items-start gap-4">
+            <div className="w-11 h-11 rounded-md bg-slate-100 border border-slate-200 flex items-center justify-center shrink-0">
+              <Database className="w-5 h-5 text-blue-800" />
+            </div>
+            <div className="space-y-3 flex-1 min-w-0">
+              {isAdminOrDev(role) ? (
+                <>
+                  <div>
+                    <h2 className="text-base font-semibold text-slate-900">
+                      Belum Ada Data Operasional
+                    </h2>
+                    <p className="text-sm text-slate-600 mt-1 leading-relaxed max-w-2xl">
+                      Aplikasi siap digunakan dalam kondisi bersih tanpa data contoh. Mulai dengan mengimpor data Armada, Pajak, dan History Servis dari file Excel/CSV atau tambahkan unit secara manual.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        savePersistedUiState({ settingsTab: 'import' });
+                        navigate('settings');
+                      }}
+                      className="inline-flex items-center gap-2 px-4 py-2 rounded-md bg-blue-800 hover:bg-blue-900 text-white text-xs sm:text-sm font-medium cursor-pointer transition-colors"
+                    >
+                      <FileSpreadsheet className="w-4 h-4 shrink-0" />
+                      Import Data Excel / CSV
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        savePersistedUiState({ settingsTab: 'vehicles' });
+                        navigate('settings');
+                      }}
+                      className="inline-flex items-center gap-2 px-4 py-2 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs sm:text-sm font-medium cursor-pointer transition-colors"
+                    >
+                      <Plus className="w-4 h-4 shrink-0" />
+                      Tambah Unit Armada
+                    </button>
+                    {isDeveloper(role) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          savePersistedUiState({ settingsTab: 'developer' });
+                          navigate('settings');
+                        }}
+                        className="inline-flex items-center gap-2 px-4 py-2 rounded-md bg-slate-900 hover:bg-slate-800 text-white text-xs sm:text-sm font-medium cursor-pointer transition-colors"
+                      >
+                        <Terminal className="w-4 h-4 shrink-0" />
+                        Konsol Koneksi Database
+                      </button>
+                    )}
+                  </div>
+                </>
+              ) : (
+                <div>
+                  <h2 className="text-base font-semibold text-slate-900">
+                    Menunggu Data Awal / Sinkronisasi
+                  </h2>
+                  <p className="text-sm text-slate-600 mt-1 leading-relaxed max-w-2xl">
+                    Belum ada data armada, jadwal pajak, atau tiket fasilitas yang dimasukkan oleh Admin HRGA. Silakan hubungi Admin HRGA jika sinkronisasi server belum selesai dilakukan.
+                  </p>
+                </div>
+              )}
+            </div>
+          </div>
+        </section>
+      )}
+
       {/* Field Quick Actions */}
       {role === 'field' && (
         <section aria-label="Input cepat lapangan">
@@ -91,6 +169,7 @@ export function DashboardPage() {
               onClick={() => {
                 const firstId = db.vehicles[0]?.id;
                 if (firstId) goToVehicle(firstId, true);
+                else navigate('fleet');
               }}
               className="flex items-center justify-between gap-3 p-4 bg-white border border-slate-200 hover:border-blue-800 rounded-md text-left cursor-pointer transition-colors"
             >
@@ -181,6 +260,13 @@ export function DashboardPage() {
               </p>
               <p className="text-xs text-slate-600 mt-2 truncate">
                 {nearestAlert.plateNumber} · {formatDateId(nearestAlert.dueDate)}
+              </p>
+            </>
+          ) : db.vehicles.length === 0 ? (
+            <>
+              <p className="text-xl font-bold text-slate-400 mt-2">Belum ada data</p>
+              <p className="text-xs text-slate-500 mt-2">
+                Tambahkan atau import unit armada
               </p>
             </>
           ) : (
@@ -291,10 +377,21 @@ export function DashboardPage() {
 
           {dueAlerts.length === 0 ? (
             <div className="px-5 py-10 text-center">
-              <CheckCircle2 className="w-6 h-6 text-emerald-700 mx-auto mb-2" />
-              <p className="text-sm font-medium text-slate-800">
-                Seluruh STNK &amp; pajak armada masih aman
-              </p>
+              {db.vehicles.length === 0 ? (
+                <>
+                  <Car className="w-6 h-6 text-slate-400 mx-auto mb-2" />
+                  <p className="text-sm font-medium text-slate-700">
+                    Belum ada unit armada terdaftar
+                  </p>
+                </>
+              ) : (
+                <>
+                  <CheckCircle2 className="w-6 h-6 text-emerald-700 mx-auto mb-2" />
+                  <p className="text-sm font-medium text-slate-800">
+                    Seluruh STNK &amp; pajak armada masih aman
+                  </p>
+                </>
+              )}
             </div>
           ) : (
             <div className="divide-y divide-slate-200">

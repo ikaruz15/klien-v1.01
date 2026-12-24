@@ -131,8 +131,8 @@ function readHashParams(): Partial<PersistedUiState> {
     }
 
     const mode = params.get('mode');
-    if (mode === 'developer' || mode === 'client') {
-      out.loginMode = mode;
+    if (mode === 'client') {
+      out.loginMode = 'client';
     }
 
     const ktab = params.get('ktab');
@@ -206,9 +206,6 @@ export function savePersistedUiState(patch: Partial<PersistedUiState>): Persiste
       params.set('btab', next.buildingTab);
     } else if (next.activePage === 'history') {
       params.set('hscope', next.historyScope);
-    }
-    if (next.loginMode === 'developer' || next.devConsoleOpen) {
-      params.set('mode', 'developer');
     }
     const newHash = `#${params.toString()}`;
     if (window.location.hash !== newHash) {

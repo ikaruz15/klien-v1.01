@@ -1,6 +1,7 @@
 import type { AppSettings, AuthSession, AuthUser, UserRole } from '../types/hrga';
+import { isDemoMode } from '../utils/appConfig';
 
-const USERS_STORAGE_KEY = 'hrga_ops_auth_users_v1';
+const USERS_STORAGE_KEY = isDemoMode ? 'hrga_ops_sandbox_auth_users_v1' : 'hrga_ops_auth_users_v1';
 const SESSION_STORAGE_KEY = 'hrga_ops_auth_session_v1';
 const DEV_SESSION_STORAGE_KEY = 'hrga_ops_dev_session_v1';
 const SESSION_DURATION_MS = 1000 * 60 * 60 * 24 * 7; // 7 days
@@ -29,19 +30,24 @@ export interface UpdateUserInput {
 }
 
 /**
- * Akun uji coba khusus Mode Sandbox Lokal (LocalStorage).
- * Pada mode REST / Google Apps Script, autentikasi diverifikasi sepenuhnya oleh server eksternal.
+ * Akun darurat/awal khusus role Developer untuk akses lokal sebelum GAS terpasang.
+ * Tidak ditampilkan di halaman login.
  */
-export const SANDBOX_CLIENT_DEMO_HINT = [
-  { username: 'admin', role: 'Admin / Manajer HRGA', code: 'Admin123!' },
-  { username: 'staf', role: 'Staf Lapangan / GA', code: 'Staf123!' },
-] as const;
-
-export const SANDBOX_DEV_DEMO_HINT = {
+const EMERGENCY_DEV_ACCOUNT = {
   username: 'developer',
-  role: 'Developer / Maintenance',
+  fullName: 'Tim Developer',
+  department: 'Platform & Maintenance',
   code: 'DevOps123!',
 } as const;
+
+/**
+ * Akun dummy klien hanya di-seed saat VITE_APP_MODE=sandbox/demo.
+ * Pada mode produksi, akun Admin HRGA & Staf harus dibuat oleh Developer atau melalui GAS.
+ */
+const SANDBOX_CLIENT_ACCOUNTS = [
+  { username: 'admin', fullName: 'Dewi Anggraini', role: 'admin' as const, department: 'HRGA & Umum', code: 'Admin123!' },
+  { username: 'staf', fullName: 'Budi Santoso', role: 'field' as const, department: 'Operasional GA', code: 'Staf123!' },
+] as const;
 
 export function formatActorIdentity(user: Pick<AuthUser, 'fullName' | 'username'>): string {
   return `${user.fullName} (@${user.username})`;
@@ -126,70 +132,63 @@ function writeStoredUsers(records: StoredUserRecord[]): void {
   window.localStorage.setItem(USERS_STORAGE_KEY, JSON.stringify(records));
 }
 
-async function ensureSandboxUsers(): Promise<StoredUserRecord[]> {
+async function ensureLocalUsers(): Promise<StoredUserRecord[]> {
   const existing = readStoredUsers();
   const now = new Date().toISOString();
 
   if (existing.length === 0) {
     const devSalt = randomHex(16);
-    const adminSalt = randomHex(16);
-    const staffSalt = randomHex(16);
-
     const starter: StoredUserRecord[] = [
       {
         id: 'usr-dev-01',
-        username: SANDBOX_DEV_DEMO_HINT.username,
-        fullName: 'Tim Developer',
+        username: EMERGENCY_DEV_ACCOUNT.username,
+        fullName: EMERGENCY_DEV_ACCOUNT.fullName,
         role: 'developer',
-        department: 'Platform & Maintenance',
+        department: EMERGENCY_DEV_ACCOUNT.department,
         isActive: true,
         salt: devSalt,
-        passwordHash: await hashPassword(SANDBOX_DEV_DEMO_HINT.code, devSalt),
-        createdAt: now,
-        updatedAt: now,
-      },
-      {
-        id: 'usr-admin-01',
-        username: SANDBOX_CLIENT_DEMO_HINT[0].username,
-        fullName: 'Dewi Anggraini',
-        role: 'admin',
-        department: 'HRGA & Umum',
-        isActive: true,
-        salt: adminSalt,
-        passwordHash: await hashPassword(SANDBOX_CLIENT_DEMO_HINT[0].code, adminSalt),
-        createdAt: now,
-        updatedAt: now,
-      },
-      {
-        id: 'usr-staff-01',
-        username: SANDBOX_CLIENT_DEMO_HINT[1].username,
-        fullName: 'Budi Santoso',
-        role: 'field',
-        department: 'Operasional GA',
-        isActive: true,
-        salt: staffSalt,
-        passwordHash: await hashPassword(SANDBOX_CLIENT_DEMO_HINT[1].code, staffSalt),
+        passwordHash: await hashPassword(EMERGENCY_DEV_ACCOUNT.code, devSalt),
         createdAt: now,
         updatedAt: now,
       },
     ];
+
+    if (isDemoMode) {
+      for (let i = 0; i < SANDBOX_CLIENT_ACCOUNTS.length; i += 1) {
+        const acct = SANDBOX_CLIENT_ACCOUNTS[i];
+        const salt = randomHex(16);
+        starter.push({
+          id: i === 0 ? 'usr-admin-01' : 'usr-staff-01',
+          username: acct.username,
+          fullName: acct.fullName,
+          role: acct.role,
+          department: acct.department,
+          isActive: true,
+          salt,
+          passwordHash: await hashPassword(acct.code, salt),
+          createdAt: now,
+          updatedAt: now,
+        });
+      }
+    }
+
     writeStoredUsers(starter);
     return starter;
   }
 
-  // Upgrade existing v1 user stores seamlessly by ensuring a Developer account exists
+  // Pastikan selalu ada minimal satu akun Developer darurat untuk akses lokal sebelum GAS terpasang
   const hasDeveloper = existing.some((u) => u.role === 'developer');
   if (!hasDeveloper) {
     const devSalt = randomHex(16);
     const devUser: StoredUserRecord = {
       id: 'usr-dev-01',
-      username: SANDBOX_DEV_DEMO_HINT.username,
-      fullName: 'Tim Developer',
+      username: EMERGENCY_DEV_ACCOUNT.username,
+      fullName: EMERGENCY_DEV_ACCOUNT.fullName,
       role: 'developer',
-      department: 'Platform & Maintenance',
+      department: EMERGENCY_DEV_ACCOUNT.department,
       isActive: true,
       salt: devSalt,
-      passwordHash: await hashPassword(SANDBOX_DEV_DEMO_HINT.code, devSalt),
+      passwordHash: await hashPassword(EMERGENCY_DEV_ACCOUNT.code, devSalt),
       createdAt: now,
       updatedAt: now,
     };
@@ -209,7 +208,7 @@ function clearSessionByKey(key: string): void {
   window.localStorage.removeItem(key);
 }
 
-function isValidRestEndpoint(settings: AppSettings): boolean {
+export function isValidRestEndpoint(settings: AppSettings): boolean {
   if (settings.activeAdapter !== 'rest') return false;
   const raw = settings.apiEndpointUrl.trim();
   if (!raw) return false;
@@ -219,6 +218,12 @@ function isValidRestEndpoint(settings: AppSettings): boolean {
   } catch {
     return false;
   }
+}
+
+function isNetworkUnreachableError(err: unknown): boolean {
+  if (err instanceof DOMException && err.name === 'AbortError') return true;
+  if (err instanceof TypeError) return true;
+  return false;
 }
 
 async function postAuthEndpoint<T>(
@@ -301,7 +306,7 @@ async function restoreByKey(key: string, settings: AppSettings): Promise<AuthSes
       return refreshed;
     }
 
-    const users = await ensureSandboxUsers();
+    const users = await ensureLocalUsers();
     const matched = users.find((u) => u.id === parsed.user.id);
     if (!matched || !matched.isActive) {
       clearSessionByKey(key);
@@ -318,69 +323,30 @@ async function restoreByKey(key: string, settings: AppSettings): Promise<AuthSes
   }
 }
 
-async function authenticateCredentials(
-  usernameInput: string,
+async function verifyLocalCredentials(
+  username: string,
   password: string,
-  settings: AppSettings,
-  durationMs: number
+  durationMs: number,
+  developerOnlyFallback = false
 ): Promise<AuthSession> {
-  const username = usernameInput.trim().toLowerCase();
-  if (!username || !password) {
-    throw new Error('Username dan password wajib diisi.');
-  }
-
-  if (isValidRestEndpoint(settings)) {
-    const res = await postAuthEndpoint<{ token: string; user: AuthUser; expiresAt?: string }>(
-      settings,
-      { action: 'login', username, password }
-    );
-    if (!res.token || !res.user) {
-      throw new Error('Respons server autentikasi tidak valid.');
-    }
-    return {
-      token: res.token,
-      user: res.user,
-      loggedInAt: new Date().toISOString(),
-      expiresAt: res.expiresAt ?? new Date(Date.now() + durationMs).toISOString(),
-      adapter: 'rest',
-    };
-  }
-
-  const users = await ensureSandboxUsers();
+  const users = await ensureLocalUsers();
   const record = users.find((u) => u.username.toLowerCase() === username);
-  if (!record) {
-    throw new Error('Username atau password tidak sesuai.');
+  if (!record || (developerOnlyFallback && record.role !== 'developer')) {
+    throw new Error(
+      developerOnlyFallback
+        ? 'Tidak dapat terhubung ke server autentikasi GAS. Pastikan endpoint aktif atau gunakan akun Developer darurat.'
+        : 'Username atau password tidak sesuai.'
+    );
   }
   const candidateHash = await hashPassword(password, record.salt);
-  // Also allow legacy v1 hash compatibility check if user store came from prior version
   let valid = timingSafeEqualStr(candidateHash, record.passwordHash);
-  if (!valid && record.username === SANDBOX_CLIENT_DEMO_HINT[0].username) {
+  if (!valid && typeof window !== 'undefined' && window.crypto?.subtle) {
     const legacyInput = `hrga-ops-v1:${record.salt}:${password}`;
-    if (typeof window !== 'undefined' && window.crypto?.subtle) {
-      const digest = await window.crypto.subtle.digest(
-        'SHA-256',
-        new TextEncoder().encode(legacyInput)
-      );
-      valid = timingSafeEqualStr(bytesToHex(new Uint8Array(digest)), record.passwordHash);
-    }
-  } else if (!valid && record.username === SANDBOX_CLIENT_DEMO_HINT[1].username) {
-    const legacyInput = `hrga-ops-v1:${record.salt}:${password}`;
-    if (typeof window !== 'undefined' && window.crypto?.subtle) {
-      const digest = await window.crypto.subtle.digest(
-        'SHA-256',
-        new TextEncoder().encode(legacyInput)
-      );
-      valid = timingSafeEqualStr(bytesToHex(new Uint8Array(digest)), record.passwordHash);
-    }
-  } else if (!valid) {
-    const legacyInput = `hrga-ops-v1:${record.salt}:${password}`;
-    if (typeof window !== 'undefined' && window.crypto?.subtle) {
-      const digest = await window.crypto.subtle.digest(
-        'SHA-256',
-        new TextEncoder().encode(legacyInput)
-      );
-      valid = timingSafeEqualStr(bytesToHex(new Uint8Array(digest)), record.passwordHash);
-    }
+    const digest = await window.crypto.subtle.digest(
+      'SHA-256',
+      new TextEncoder().encode(legacyInput)
+    );
+    valid = timingSafeEqualStr(bytesToHex(new Uint8Array(digest)), record.passwordHash);
   }
 
   if (!valid) {
@@ -402,17 +368,57 @@ async function authenticateCredentials(
   };
 }
 
+async function authenticateCredentials(
+  usernameInput: string,
+  password: string,
+  settings: AppSettings,
+  durationMs: number
+): Promise<AuthSession> {
+  const username = usernameInput.trim().toLowerCase();
+  if (!username || !password) {
+    throw new Error('Username dan password wajib diisi.');
+  }
+
+  if (isValidRestEndpoint(settings)) {
+    try {
+      const res = await postAuthEndpoint<{ token: string; user: AuthUser; expiresAt?: string }>(
+        settings,
+        { action: 'login', username, password }
+      );
+      if (!res.token || !res.user) {
+        throw new Error('Respons server autentikasi tidak valid.');
+      }
+      return {
+        token: res.token,
+        user: res.user,
+        loggedInAt: new Date().toISOString(),
+        expiresAt: res.expiresAt ?? new Date(Date.now() + durationMs).toISOString(),
+        adapter: 'rest',
+      };
+    } catch (err) {
+      // Saat endpoint GAS tidak dapat dijangkau (error jaringan/timeout), izinkan login darurat khusus role Developer lokal
+      if (isNetworkUnreachableError(err)) {
+        return verifyLocalCredentials(username, password, durationMs, true);
+      }
+      throw err;
+    }
+  }
+
+  // Tanpa VITE_API_ENDPOINT / mode belum terhubung ke GAS: gunakan autentikasi lokal
+  return verifyLocalCredentials(username, password, durationMs, false);
+}
+
 /**
  * AuthService adapter layer (3-tier hierarchy: developer > admin > field).
- * Supports a separate persisted Developer maintenance session so maintenance
- * can run in front of clients without disrupting the client's active session.
+ * Does not require VITE_API_ENDPOINT when GAS is not yet configured; keeps an
+ * emergency/initial local Developer account available until GAS is connected.
  */
 export const authService = {
   async init(
     settings: AppSettings
   ): Promise<{ session: AuthSession | null; devSession: AuthSession | null }> {
-    if (settings.activeAdapter === 'local') {
-      await ensureSandboxUsers();
+    if (!isValidRestEndpoint(settings)) {
+      await ensureLocalUsers();
     }
     const [session, devSession] = await Promise.all([
       restoreByKey(SESSION_STORAGE_KEY, settings),
@@ -437,7 +443,7 @@ export const authService = {
       SESSION_DURATION_MS
     );
     if (requireDeveloper && session.user.role !== 'developer') {
-      throw new Error('Akun ini bukan role DEVELOPER. Gunakan Login Klien untuk akun Admin/Staf.');
+      throw new Error('Akses ditolak: akun ini bukan role DEVELOPER.');
     }
     saveSessionByKey(SESSION_STORAGE_KEY, session);
     return session;
@@ -501,7 +507,7 @@ export const authService = {
         : list.filter((u) => u.role === 'field');
     }
 
-    const users = await ensureSandboxUsers();
+    const users = await ensureLocalUsers();
     const roleOrder: Record<UserRole, number> = { developer: 0, admin: 1, field: 2 };
     return users
       .filter((u) => (actorRole === 'developer' ? true : u.role === 'field'))
@@ -548,7 +554,7 @@ export const authService = {
       return res.user;
     }
 
-    const users = await ensureSandboxUsers();
+    const users = await ensureLocalUsers();
     if (users.some((u) => u.username.toLowerCase() === username)) {
       throw new Error(`Username "${username}" sudah digunakan.`);
     }
@@ -591,7 +597,7 @@ export const authService = {
       return res.user;
     }
 
-    const users = await ensureSandboxUsers();
+    const users = await ensureLocalUsers();
     const target = users.find((u) => u.id === input.id);
     if (!target) throw new Error('Akun user tidak ditemukan.');
 
@@ -657,7 +663,7 @@ export const authService = {
       return;
     }
 
-    const users = await ensureSandboxUsers();
+    const users = await ensureLocalUsers();
     const target = users.find((u) => u.id === userId);
     if (!target) throw new Error('Akun user tidak ditemukan.');
 
