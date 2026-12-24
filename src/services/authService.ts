@@ -9,6 +9,17 @@ const DEV_SESSION_STORAGE_KEY = 'hrga_ops_dev_session_v1';
 const SESSION_DURATION_MS = 1000 * 60 * 60 * 24 * 7; // 7 days
 const DEV_SESSION_DURATION_MS = 1000 * 60 * 60 * 12; // 12 hours maintenance window
 const USERNAME_PATTERN = /^[a-zA-Z0-9._-]{3,32}$/;
+const AUTH_DOMAIN = 'hrga.local';
+
+/**
+ * Menormalkan input login (username maupun email penuh) agar kompatibel
+ * dengan Supabase Auth (signInWithPassword).
+ */
+export function toAuthEmail(identifier: string): string {
+  const normalized = identifier.trim().toLowerCase();
+  if (!normalized) return '';
+  return normalized.includes('@') ? normalized : `${normalized}@${AUTH_DOMAIN}`;
+}
 
 interface StoredUserRecord extends AuthUser {
   salt: string;
@@ -515,12 +526,9 @@ export const authService = {
     requireDeveloper = false
   ): Promise<AuthSession> {
     if (isSupabaseConfigured && supabase) {
-      const email = usernameInput.trim().toLowerCase();
+      const email = toAuthEmail(usernameInput);
       if (!email || !password) {
-        throw new Error('Email dan password wajib diisi.');
-      }
-      if (!email.includes('@')) {
-        throw new Error('Masukkan alamat email akun Supabase yang valid.');
+        throw new Error('Username atau email dan password wajib diisi.');
       }
       const { data, error } = await supabase.auth.signInWithPassword({
         email,
@@ -529,7 +537,7 @@ export const authService = {
       if (error) {
         const formatted = formatSupabaseError(error);
         if (formatted.isNetworkError) throw new Error(formatted.message);
-        throw new Error('Email atau password tidak sesuai.');
+        throw new Error('Username/email atau password tidak sesuai.');
       }
       if (!data.session || !data.user) {
         throw new Error('Gagal membuat sesi login Supabase.');

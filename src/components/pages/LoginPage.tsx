@@ -16,7 +16,9 @@ export function LoginPage() {
     setErrorMsg(null);
     if (!identifier.trim() || !password) {
       setErrorMsg(
-        isSupabaseConfigured ? 'Email dan password wajib diisi.' : 'Username dan password wajib diisi.'
+        isSupabaseConfigured
+          ? 'Username atau email dan password wajib diisi.'
+          : 'Username dan password wajib diisi.'
       );
       return;
     }
@@ -49,7 +51,7 @@ export function LoginPage() {
             <h2 className="text-base font-semibold text-slate-900">Masuk ke Sistem</h2>
             <p className="text-xs text-slate-500">
               {isSupabaseConfigured
-                ? 'Masukkan email dan password akun Anda untuk melanjutkan.'
+                ? 'Masukkan username atau email dan password akun Anda untuk melanjutkan.'
                 : 'Masukkan username dan password akun Anda untuk melanjutkan.'}
             </p>
           </div>
@@ -69,17 +71,17 @@ export function LoginPage() {
               htmlFor="login-identifier"
               className="block text-xs font-medium text-slate-700 mb-1.5"
             >
-              {isSupabaseConfigured ? 'Email' : 'Username'}
+              {isSupabaseConfigured ? 'Username atau Email' : 'Username'}
             </label>
             <input
               id="login-identifier"
-              type={isSupabaseConfigured ? 'email' : 'text'}
-              autoComplete={isSupabaseConfigured ? 'email' : 'username'}
+              type="text"
+              autoComplete="username"
               autoFocus
               required
               value={identifier}
               onChange={(e) => setIdentifier(e.target.value)}
-              placeholder={isSupabaseConfigured ? 'nama@perusahaan.com' : 'Masukkan username'}
+              placeholder={isSupabaseConfigured ? 'idris.ga atau email' : 'Masukkan username'}
               className="w-full h-11 sm:h-10 px-3 rounded-md border border-slate-300 bg-white text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-800/20 focus:border-blue-800"
             />
           </div>
