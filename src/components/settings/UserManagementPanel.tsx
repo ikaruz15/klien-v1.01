@@ -14,6 +14,7 @@ import { useHrga } from '../../context/HrgaContext';
 import { authService } from '../../services/authService';
 import type { AuthUser, UserRole } from '../../types/hrga';
 import { getRoleShortLabel, isAdminOrDev, isDeveloper } from '../../utils/permissions';
+import { isSupabaseConfigured } from '../../utils/appConfig';
 
 export function UserManagementPanel() {
   const { db, session, currentUser, role, notify, refreshSessionUser, appendSystemAuditLog } =
@@ -331,9 +332,11 @@ export function UserManagementPanel() {
         <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between gap-2">
           <h3 className="text-sm font-semibold text-slate-900">Daftar Akun ({users.length})</h3>
           <span className="text-xs text-slate-500">
-            {db.settings.activeAdapter === 'rest'
-              ? 'Sumber: Backend API'
-              : 'Sumber: Sandbox Lokal'}
+            {isSupabaseConfigured
+              ? 'Sumber: Supabase Cloud'
+              : db.settings.activeAdapter === 'rest'
+                ? 'Sumber: Backend API'
+                : 'Sumber: Sandbox Lokal'}
           </span>
         </div>
 

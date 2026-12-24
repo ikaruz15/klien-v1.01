@@ -688,10 +688,57 @@ export const authService = {
     if (!fullName) throw new Error('Nama lengkap wajib diisi.');
     validatePassword(input.password);
 
-    if (isSupabaseConfigured) {
-      throw new Error(
-        'Pada mode Supabase Cloud, pembuatan akun baru dilakukan melalui Supabase Dashboard → Authentication → Users agar kunci rahasia (service_role) tetap aman di server.'
-      );
+    if (isSupabaseConfigured && supabase) {
+      const { data, error } = await supabase.functions.invoke('create-user', {
+        body: {
+          username,
+          full_name: fullName,
+          division: department,
+          role: input.role,
+          password: input.password,
+        },
+      });
+
+      if (error || (data && typeof data === 'object' && 'error' in data && data.error)) {
+        let serverMessage = '';
+        if (data && typeof data === 'object' && 'error' in data && data.error) {
+          serverMessage = String(data.error);
+        } else if (error && typeof error === 'object' && 'context' in error) {
+          const ctx = (error as { context?: { clone?: () => Response; json?: () => Promise<unknown> } }).context;
+          try {
+            const payload = ctx?.clone ? await ctx.clone().json() : await ctx?.json?.();
+            if (payload && typeof payload === 'object') {
+              const p = payload as { error?: unknown; message?: unknown };
+              serverMessage = String(p.error ?? p.message ?? '');
+            }
+          } catch {
+            // fallback to error.message below
+          }
+        }
+        const fallback =
+          error instanceof Error
+            ? formatSupabaseError(error, 'Gagal membuat akun baru melalui server cloud.').message
+            : 'Gagal membuat akun baru melalui server cloud.';
+        throw new Error(serverMessage.trim() || fallback);
+      }
+
+      const payload = (data ?? {}) as {
+        user?: Partial<SupabaseProfileRow> & { id?: string; email?: string };
+        profile?: Partial<SupabaseProfileRow>;
+        id?: string;
+      };
+      const created = payload.profile ?? payload.user ?? {};
+      const now = new Date().toISOString();
+      return {
+        id: String(created.id ?? payload.id ?? `usr-${username}`),
+        username: String(created.username ?? username),
+        fullName: String(created.full_name ?? fullName),
+        role: (created.role as UserRole | undefined) ?? input.role,
+        department: String(created.department ?? department),
+        isActive: created.is_active !== false,
+        createdAt: String(created.created_at ?? now),
+        updatedAt: String(created.updated_at ?? now),
+      };
     }
 
     if (isValidRestEndpoint(settings)) {
