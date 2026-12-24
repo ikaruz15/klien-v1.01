@@ -42,6 +42,7 @@ import {
 } from '../../utils/placement';
 import { loadPersistedUiState, savePersistedUiState } from '../../utils/sessionState';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
+import { SearchableSelect } from '../ui/SearchableSelect';
 
 interface PlacementPanelProps {
   onOpenControlCard: (vehicleId: string, mode: 'general' | 'service') => void;
@@ -729,19 +730,26 @@ export function PlacementPanel({ onOpenControlCard }: PlacementPanelProps) {
                 />
               </div>
 
-              <select
+              <SearchableSelect
+                size="sm"
+                className="lg:col-span-2"
+                ariaLabel="Filter lokasi"
                 value={locationFilter}
-                onChange={(e) => setLocationFilter(e.target.value)}
-                aria-label="Filter lokasi"
-                className="h-9 px-2.5 rounded-md border border-slate-300 bg-white text-xs text-slate-800 lg:col-span-2"
-              >
-                <option value="all">Semua Lokasi</option>
-                {locationRecap.map((loc) => (
-                  <option key={loc.label} value={loc.label}>
-                    {loc.label} ({loc.count})
-                  </option>
-                ))}
-              </select>
+                onChange={setLocationFilter}
+                placeholder="Semua Lokasi"
+                searchPlaceholder="Cari lokasi..."
+                clearable
+                clearValue="all"
+                clearLabel="Reset filter lokasi"
+                options={[
+                  { value: 'all', label: 'Semua Lokasi' },
+                  ...locationRecap.map((loc) => ({
+                    value: loc.label,
+                    label: loc.label,
+                    subtitle: `${loc.count} unit`,
+                  })),
+                ]}
+              />
 
               <select
                 value={categoryFilter}
@@ -761,19 +769,25 @@ export function PlacementPanel({ onOpenControlCard }: PlacementPanelProps) {
                 </optgroup>
               </select>
 
-              <select
+              <SearchableSelect
+                size="sm"
+                className="lg:col-span-2"
+                ariaLabel="Filter pemegang asset"
                 value={holderFilter}
-                onChange={(e) => setHolderFilter(e.target.value)}
-                aria-label="Filter pemegang asset"
-                className="h-9 px-2.5 rounded-md border border-slate-300 bg-white text-xs text-slate-800 lg:col-span-2"
-              >
-                <option value="all">Semua Pemegang Asset</option>
-                {uniqueAssetHolders.map((holder) => (
-                  <option key={holder} value={holder}>
-                    {holder}
-                  </option>
-                ))}
-              </select>
+                onChange={setHolderFilter}
+                placeholder="Semua Pemegang Asset"
+                searchPlaceholder="Cari nama pemegang..."
+                clearable
+                clearValue="all"
+                clearLabel="Reset filter pemegang asset"
+                options={[
+                  { value: 'all', label: 'Semua Pemegang Asset' },
+                  ...uniqueAssetHolders.map((holder) => ({
+                    value: holder,
+                    label: holder,
+                  })),
+                ]}
+              />
 
               <div className="lg:col-span-3 flex flex-wrap items-center gap-2 justify-between sm:justify-end">
                 <button
@@ -1295,19 +1309,21 @@ export function PlacementPanel({ onOpenControlCard }: PlacementPanelProps) {
                   </div>
 
                   {toLocationMode === 'existing' ? (
-                    <select
-                      required
+                    <SearchableSelect
+                      size="sm"
                       value={toLocation}
-                      onChange={(e) => setToLocation(e.target.value)}
-                      className="w-full h-9 px-3 rounded-md border border-slate-300 bg-white text-xs text-slate-900"
-                    >
-                      <option value="">-- Pilih Lokasi Tujuan --</option>
-                      {activePlacementLocations.map((loc) => (
-                        <option key={loc.id} value={loc.name}>
-                          {loc.name} ({loc.group})
-                        </option>
-                      ))}
-                    </select>
+                      onChange={setToLocation}
+                      placeholder="-- Pilih Lokasi Tujuan --"
+                      searchPlaceholder="Cari nama dapur / lokasi..."
+                      clearable
+                      clearLabel="Hapus lokasi tujuan"
+                      options={activePlacementLocations.map((loc) => ({
+                        value: loc.name,
+                        label: loc.name,
+                        subtitle: loc.group,
+                        keywords: loc.aliases.join(' '),
+                      }))}
+                    />
                   ) : (
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                       <input
@@ -1479,19 +1495,21 @@ export function PlacementPanel({ onOpenControlCard }: PlacementPanelProps) {
                 <label className="block font-semibold text-slate-700 mb-1">
                   Lokasi Kanonikal *
                 </label>
-                <select
-                  required
+                <SearchableSelect
+                  size="sm"
                   value={verifyLocation}
-                  onChange={(e) => setVerifyLocation(e.target.value)}
-                  className="w-full h-9 px-3 rounded-md border border-slate-300 bg-white text-slate-900"
-                >
-                  <option value="">-- Pilih Lokasi Master --</option>
-                  {activePlacementLocations.map((loc) => (
-                    <option key={loc.id} value={loc.name}>
-                      {loc.name} ({loc.group})
-                    </option>
-                  ))}
-                </select>
+                  onChange={setVerifyLocation}
+                  placeholder="-- Pilih Lokasi Master --"
+                  searchPlaceholder="Cari lokasi master / alias..."
+                  clearable
+                  clearLabel="Hapus lokasi kanonikal"
+                  options={activePlacementLocations.map((loc) => ({
+                    value: loc.name,
+                    label: loc.name,
+                    subtitle: loc.group,
+                    keywords: loc.aliases.join(' '),
+                  }))}
+                />
               </div>
 
               <div>

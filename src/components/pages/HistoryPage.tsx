@@ -15,6 +15,7 @@ import { formatDateId, formatRupiah, isRecordLocked } from '../../utils/format';
 import { loadPersistedUiState, savePersistedUiState } from '../../utils/sessionState';
 import { StatusBadge } from '../ui/StatusBadge';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
+import { SearchableSelect } from '../ui/SearchableSelect';
 import { isAdminOrDev } from '../../utils/permissions';
 
 type ScopeMode = 'all' | 'fleet' | 'building' | 'imports';
@@ -80,15 +81,25 @@ export function HistoryPage() {
   const categoryMap = useMemo(() => new Map(db.categories.map((c) => [c.id, c])), [db.categories]);
 
   const locationFilterOptions = useMemo(() => {
-    const items: Array<{ value: string; label: string }> = [];
+    const items: Array<{ value: string; label: string; subtitle?: string; keywords?: string }> = [];
     if (scope !== 'building') {
       db.vehicles.forEach((v) =>
-        items.push({ value: `veh:${v.id}`, label: `Armada — ${v.plateNumber} (${v.assignedUnit})` })
+        items.push({
+          value: `veh:${v.id}`,
+          label: `${v.plateNumber} · ${v.brandModel}`,
+          subtitle: `Armada (${v.assignedUnit})`,
+          keywords: `${v.unitCode} ${v.type}`,
+        })
       );
     }
     if (scope !== 'fleet') {
       db.locations.forEach((l) =>
-        items.push({ value: `loc:${l.id}`, label: `Gedung — ${l.name}` })
+        items.push({
+          value: `loc:${l.id}`,
+          label: l.name,
+          subtitle: 'Gedung / Fasilitas',
+          keywords: l.address,
+        })
       );
     }
     return items;
@@ -344,19 +355,21 @@ export function HistoryPage() {
             ))}
           </select>
 
-          <select
+          <SearchableSelect
+            className="sm:w-64"
+            ariaLabel="Filter unit atau lokasi"
             value={locationFilter}
-            onChange={(e) => setLocationFilter(e.target.value)}
-            className="h-10 px-3 rounded-md border border-slate-300 bg-white text-xs sm:text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-800/20"
-            aria-label="Filter unit atau lokasi"
-          >
-            <option value="all">Semua Unit / Lokasi</option>
-            {locationFilterOptions.map((opt) => (
-              <option key={opt.value} value={opt.value}>
-                {opt.label}
-              </option>
-            ))}
-          </select>
+            onChange={setLocationFilter}
+            placeholder="Semua Unit / Lokasi"
+            searchPlaceholder="Cari plat, merk, unit, gedung..."
+            clearable
+            clearValue="all"
+            clearLabel="Reset filter unit atau lokasi"
+            options={[
+              { value: 'all', label: 'Semua Unit / Lokasi' },
+              ...locationFilterOptions,
+            ]}
+          />
 
           <button
             type="button"

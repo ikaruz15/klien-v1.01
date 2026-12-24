@@ -359,19 +359,26 @@ export function VehicleLoansPanel() {
             className="w-full h-10 pl-9 pr-3 rounded-md border border-slate-300 bg-white text-sm text-slate-900"
           />
         </div>
-        <select
+        <SearchableSelect
+          className="sm:w-64"
+          ariaLabel="Filter unit"
           value={vehicleFilter}
-          onChange={(e) => setVehicleFilter(e.target.value)}
-          className="h-10 px-3 rounded-md border border-slate-300 bg-white text-xs sm:text-sm text-slate-800"
-          aria-label="Filter unit"
-        >
-          <option value="all">Semua Unit</option>
-          {db.vehicles.map((v) => (
-            <option key={v.id} value={v.id}>
-              {v.plateNumber} — {v.brandModel}
-            </option>
-          ))}
-        </select>
+          onChange={setVehicleFilter}
+          placeholder="Semua Unit"
+          searchPlaceholder="Cari plat, merk, atau ID unit..."
+          clearable
+          clearValue="all"
+          clearLabel="Reset filter unit"
+          options={[
+            { value: 'all', label: 'Semua Unit' },
+            ...db.vehicles.map((v) => ({
+              value: v.id,
+              label: v.plateNumber,
+              subtitle: v.brandModel,
+              keywords: `${v.unitCode} ${v.assignedUnit}`,
+            })),
+          ]}
+        />
         <select
           value={statusFilter}
           onChange={(e) => setStatusFilter(e.target.value as 'all' | 'Aktif' | 'Selesai')}

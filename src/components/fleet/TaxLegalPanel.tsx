@@ -520,17 +520,13 @@ export function TaxLegalPanel({ onOpenControlCard }: TaxLegalPanelProps) {
                   <label className="block text-xs font-medium text-slate-700 mb-1.5">
                     Bulan Permintaan Dana
                   </label>
-                  <select
+                  <SearchableSelect
                     value={requestMonth}
-                    onChange={(e) => setRequestMonth(e.target.value)}
-                    className="w-full h-10 px-3 rounded-md border border-slate-300 bg-white text-sm text-slate-900"
-                  >
-                    {MONTHS_ID.map((m) => (
-                      <option key={m} value={m}>
-                        {m}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={setRequestMonth}
+                    placeholder="Pilih bulan..."
+                    searchPlaceholder="Cari bulan..."
+                    options={MONTHS_ID.map((m) => ({ value: m, label: m }))}
+                  />
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1.5">

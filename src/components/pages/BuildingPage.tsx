@@ -359,19 +359,25 @@ export function BuildingPage() {
               />
             </div>
 
-            <select
+            <SearchableSelect
+              className="sm:w-52"
+              ariaLabel="Filter lokasi"
               value={locationFilter}
-              onChange={(e) => setLocationFilter(e.target.value)}
-              className="h-10 px-3 rounded-md border border-slate-300 bg-white text-xs sm:text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-800/20"
-              aria-label="Filter lokasi"
-            >
-              <option value="all">Semua Gedung</option>
-              {db.locations.map((loc) => (
-                <option key={loc.id} value={loc.id}>
-                  {loc.name}
-                </option>
-              ))}
-            </select>
+              onChange={setLocationFilter}
+              placeholder="Semua Gedung"
+              searchPlaceholder="Cari nama gedung..."
+              clearable
+              clearValue="all"
+              clearLabel="Reset filter gedung"
+              options={[
+                { value: 'all', label: 'Semua Gedung' },
+                ...db.locations.map((loc) => ({
+                  value: loc.id,
+                  label: loc.name,
+                  subtitle: loc.address,
+                })),
+              ]}
+            />
 
             <select
               value={statusFilter}
