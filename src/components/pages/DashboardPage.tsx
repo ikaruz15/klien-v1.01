@@ -244,7 +244,7 @@ export function DashboardPage() {
           onClick={() => (nearestAlert ? goToVehicle(nearestAlert.vehicleId, false, true) : navigate('fleet'))}
           className="bg-white border border-slate-200 hover:border-slate-300 rounded-md p-5 text-left cursor-pointer transition-colors"
         >
-          <p className="text-xs font-medium text-slate-500">Jatuh Tempo STNK Terdekat</p>
+          <p className="text-xs font-medium text-slate-500">Jatuh Tempo STNK / KIR Terdekat</p>
           {nearestAlert ? (
             <>
               <p
@@ -388,7 +388,7 @@ export function DashboardPage() {
                 <>
                   <CheckCircle2 className="w-6 h-6 text-emerald-700 mx-auto mb-2" />
                   <p className="text-sm font-medium text-slate-800">
-                    Seluruh STNK &amp; pajak armada masih aman
+                    Seluruh STNK, pajak &amp; KIR armada masih aman
                   </p>
                 </>
               )}

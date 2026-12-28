@@ -8,6 +8,7 @@ import type {
   BuildingLocation,
   BuildingTicket,
   DueAlertItem,
+  FieldAuditRecord,
   FleetLog,
   HrgaDatabase,
   ImportAuditLog,
@@ -46,6 +47,8 @@ import { normalizeLocationToken } from '../utils/placement';
 import { isDemoMode } from '../utils/appConfig';
 import {
   DEFAULT_APP_NAME,
+  DEFAULT_APP_TAGLINE,
+  DEFAULT_ORG_NAME,
   getSafeLogoSrc,
   loadCachedBranding,
   resolveAppName,
@@ -177,6 +180,11 @@ interface HrgaContextValue {
   deleteVehicleLoan: (loanId: string) => boolean;
   // Spare key audit mutations
   recordSpareKeyAudit: (items: SpareKeyBatchItem[], date?: string) => boolean;
+  // Field audit mutations
+  addFieldAudit: (
+    audit: Omit<FieldAuditRecord, 'id' | 'auditCode' | 'createdBy' | 'createdAt'>
+  ) => boolean;
+  deleteFieldAudit: (id: string) => boolean;
   // Building mutations
   addLocation: (loc: Omit<BuildingLocation, 'id'>) => void;
   updateLocation: (loc: BuildingLocation) => void;
@@ -361,7 +369,8 @@ export function HrgaProvider({ children }: { children: ReactNode }) {
     const appName = resolveAppName(db.settings);
     const orgName = resolveOrgName(db.settings);
     const logoUrl = resolveLogoUrl(db.settings);
-    document.title = orgName ? `${appName} — ${orgName}` : appName;
+    const isDefaultOrg = orgName === DEFAULT_ORG_NAME;
+    document.title = isDefaultOrg ? `${appName} — ${DEFAULT_APP_TAGLINE}` : `${appName} — ${orgName}`;
     updateFavicon(logoUrl, appName);
   }, [db.settings.appName, db.settings.organizationName, db.settings.logoUrl]);
 
@@ -921,21 +930,37 @@ export function HrgaProvider({ children }: { children: ReactNode }) {
       const ok = persist((prev) => ({
         ...prev,
         taxRecords: [newRecord, ...(prev.taxRecords ?? [])],
-        vehicles: prev.vehicles.map((v) => {
-          if (v.id !== newRecord.vehicleId) return v;
-          return {
-            ...v,
-            stnkDueDate:
-              newRecord.annualTaxDueDate && newRecord.annualTaxDueDate > v.stnkDueDate
-                ? newRecord.annualTaxDueDate
-                : v.stnkDueDate,
-            plate5YearDueDate:
-              newRecord.stnk5YearExpiry && newRecord.stnk5YearExpiry > v.plate5YearDueDate
-                ? newRecord.stnk5YearExpiry
-                : v.plate5YearDueDate,
-          };
-        }),
-      }));
+          vehicles: prev.vehicles.map((v) => {
+            if (v.id !== newRecord.vehicleId) return v;
+            const hasKirUpdate = newRecord.kirRequired !== undefined;
+            return {
+              ...v,
+              stnkDueDate:
+                newRecord.annualTaxDueDate && newRecord.annualTaxDueDate > v.stnkDueDate
+                  ? newRecord.annualTaxDueDate
+                  : v.stnkDueDate,
+              plate5YearDueDate:
+                newRecord.stnk5YearExpiry && newRecord.stnk5YearExpiry > v.plate5YearDueDate
+                  ? newRecord.stnk5YearExpiry
+                  : v.plate5YearDueDate,
+              ...(hasKirUpdate
+                ? {
+                    kirRequired: newRecord.kirRequired,
+                    kirNumber: newRecord.kirRequired ? newRecord.kirNumber : undefined,
+                    kirLastTestDate: newRecord.kirRequired ? newRecord.kirLastTestDate : undefined,
+                    kirExpiryDate: newRecord.kirRequired ? newRecord.kirExpiryDate : undefined,
+                    kirCost: newRecord.kirRequired ? newRecord.kirCost : undefined,
+                    kirPhotoDataUrl: newRecord.kirRequired
+                      ? newRecord.kirPhotoDataUrl ?? v.kirPhotoDataUrl
+                      : undefined,
+                    kirPhotoName: newRecord.kirRequired
+                      ? newRecord.kirPhotoName ?? v.kirPhotoName
+                      : undefined,
+                  }
+                : {}),
+            };
+          }),
+        }));
       if (ok) {
         notify(
           'success',
@@ -968,6 +993,7 @@ export function HrgaProvider({ children }: { children: ReactNode }) {
           .filter((t) => t.vehicleId === updated.vehicleId)
           .sort((a, b) => b.annualTaxDueDate.localeCompare(a.annualTaxDueDate));
         const latestTax = unitTaxes[0];
+        const hasKirUpdate = updated.kirRequired !== undefined;
         return {
           ...prev,
           taxRecords: nextTax,
@@ -977,6 +1003,17 @@ export function HrgaProvider({ children }: { children: ReactNode }) {
                   ...v,
                   stnkDueDate: latestTax.annualTaxDueDate || v.stnkDueDate,
                   plate5YearDueDate: latestTax.stnk5YearExpiry || v.plate5YearDueDate,
+                  ...(hasKirUpdate
+                    ? {
+                        kirRequired: updated.kirRequired,
+                        kirNumber: updated.kirRequired ? updated.kirNumber : undefined,
+                        kirLastTestDate: updated.kirRequired ? updated.kirLastTestDate : undefined,
+                        kirExpiryDate: updated.kirRequired ? updated.kirExpiryDate : undefined,
+                        kirCost: updated.kirRequired ? updated.kirCost : undefined,
+                        kirPhotoDataUrl: updated.kirRequired ? updated.kirPhotoDataUrl : undefined,
+                        kirPhotoName: updated.kirRequired ? updated.kirPhotoName : undefined,
+                      }
+                    : {}),
                 }
               : v
           ),
@@ -1001,6 +1038,101 @@ export function HrgaProvider({ children }: { children: ReactNode }) {
         taxRecords: (prev.taxRecords ?? []).filter((t) => t.id !== id),
       }));
       if (ok) notify('success', 'Jadwal pajak & legal dihapus');
+      return ok;
+    },
+    [notify, persist, role]
+  );
+
+  // Field Audit CRUD (accessible by field staff, admin, developer)
+  const addFieldAudit = useCallback(
+    (
+      audit: Omit<FieldAuditRecord, 'id' | 'auditCode' | 'createdBy' | 'createdAt'>
+    ): boolean => {
+      const veh = db.vehicles.find((v) => v.id === audit.vehicleId);
+      if (!veh) {
+        notify('error', 'Unit tidak ditemukan', 'Pilih kendaraan terlebih dahulu.');
+        return false;
+      }
+      const now = new Date().toISOString();
+      let createdCode = '';
+      const ok = persist((prev) => {
+        const existing = prev.fieldAudits ?? [];
+        const maxNum = existing.reduce((max, item) => {
+          const match = /AUD-(\d+)/i.exec(item.auditCode);
+          return match ? Math.max(max, Number(match[1])) : max;
+        }, 0);
+        createdCode = `AUD-${String(maxNum + 1).padStart(3, '0')}`;
+        const newAudit: FieldAuditRecord = {
+          ...audit,
+          id: generateId('AUD'),
+          auditCode: createdCode,
+          unitCode: veh.unitCode,
+          plateNumber: veh.plateNumber,
+          inspectorName: audit.inspectorName.trim() || actorName,
+          spareKeyLocation: audit.spareKeyLocation.trim() || 'Brankas HRGA',
+          findings: audit.findings.trim(),
+          createdBy: actorName,
+          createdAt: now,
+        };
+        const legacyKeyStatus =
+          newAudit.spareKeyState === 'Ada'
+            ? 'Tersedia di Lemari HRGA'
+            : newAudit.spareKeyState === 'Tidak Ada'
+              ? 'Dipinjam'
+              : 'Tidak Ada';
+        const nextKeyLog: SpareKeyAuditLog = {
+          id: generateId('KEY'),
+          date: newAudit.date,
+          vehicleId: veh.id,
+          status: newAudit.spareKeyState,
+          storageLocation: newAudit.spareKeyLocation,
+          checkedBy: newAudit.inspectorName,
+          notes: `[Audit Lapangan ${createdCode}] ${newAudit.findings || `Kondisi fisik: ${newAudit.overallCondition}`}`,
+          createdAt: now,
+        };
+        return {
+          ...prev,
+          fieldAudits: [newAudit, ...existing],
+          spareKeyLogs: [nextKeyLog, ...prev.spareKeyLogs],
+          vehicles: prev.vehicles.map((v) =>
+            v.id === veh.id
+              ? {
+                  ...v,
+                  lastOdometerKm:
+                    newAudit.odometerKm > v.lastOdometerKm ? newAudit.odometerKm : v.lastOdometerKm,
+                  spareKeyState: newAudit.spareKeyState,
+                  spareKeyStatus: legacyKeyStatus,
+                  spareKeyLocation: newAudit.spareKeyLocation,
+                  spareKeyLastChecked: newAudit.date,
+                  spareKeyCheckedBy: newAudit.inspectorName,
+                }
+              : v
+          ),
+        };
+      });
+      if (ok) {
+        notify(
+          'success',
+          'Audit lapangan tersimpan',
+          `${createdCode} · ${veh.unitCode} ${veh.plateNumber} — terhubung ke Control Card Umum.`
+        );
+      }
+      return ok;
+    },
+    [actorName, db.vehicles, notify, persist]
+  );
+
+  const deleteFieldAudit = useCallback(
+    (id: string): boolean => {
+      if (!isAdminOrDev(role)) {
+        notify('warning', 'Akses terbatas', 'Hanya Admin HRGA yang dapat menghapus riwayat audit lapangan.');
+        return false;
+      }
+      const ok = persist((prev) => ({
+        ...prev,
+        fieldAudits: (prev.fieldAudits ?? []).filter((a) => a.id !== id),
+      }));
+      if (ok) notify('success', 'Riwayat audit lapangan dihapus');
       return ok;
     },
     [notify, persist, role]
@@ -2386,6 +2518,8 @@ export function HrgaProvider({ children }: { children: ReactNode }) {
     completeVehicleLoan,
     deleteVehicleLoan,
     recordSpareKeyAudit,
+    addFieldAudit,
+    deleteFieldAudit,
     addLocation,
     updateLocation,
     deleteLocation,

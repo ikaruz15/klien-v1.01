@@ -16,6 +16,7 @@ export function createEmptyDatabase(): HrgaDatabase {
     fleetLogs: [],
     vehicleLoans: [],
     spareKeyLogs: [],
+    fieldAudits: [],
     locations: [],
     categories: [],
     buildingTickets: [],
@@ -974,6 +975,7 @@ export function createSeedDatabase(): HrgaDatabase {
     importLogs: [],
     vehicleAuditLogs: [],
     systemAuditLogs: [],
+    fieldAudits: [],
     settings: {
       appName: 'HRGA Ops',
       organizationName: 'PT Nusantara Logistik Mandiri',

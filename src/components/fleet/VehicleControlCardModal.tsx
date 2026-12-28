@@ -30,7 +30,7 @@ import { AvailabilityBadge, SpareKeyBadge } from '../ui/UnitBadges';
 import { StatusBadge } from '../ui/StatusBadge';
 import { resolveAppName, resolveLogoUrl, resolveOrgName } from '../../utils/branding';
 
-type GeneralTimelineFilter = 'all' | 'loan' | 'inspection' | 'key';
+type GeneralTimelineFilter = 'all' | 'loan' | 'inspection' | 'fieldAudit' | 'key';
 type ServiceDocFilter = 'all' | ServiceDocumentStatus | 'Budget Pajak';
 type ServiceCategoryFilter =
   | 'all'
@@ -44,7 +44,7 @@ interface TimelineEntry {
   id: string;
   date: string;
   displayDate: string;
-  kind: 'loan' | 'inspection' | 'key' | 'service' | 'taxBudget';
+  kind: 'loan' | 'inspection' | 'fieldAudit' | 'key' | 'service' | 'taxBudget';
   categoryLabel: string;
   title: string;
   subtitle: string;
@@ -190,8 +190,44 @@ export function VehicleControlCardModal({
         });
       });
 
+    (db.fieldAudits ?? [])
+      .filter((a) => a.vehicleId === vehicle.id)
+      .forEach((a) => {
+        const checklistEntries = [
+          ['Bodi', a.checklist.body],
+          ['Ban', a.checklist.tires],
+          ['Rem', a.checklist.brakes],
+          ['Lampu', a.checklist.lights],
+          ['Interior', a.checklist.interior],
+          ['Mesin', a.checklist.engine],
+        ]
+          .filter(([, status]) => status !== 'Baik')
+          .map(([label, status]) => `${label}: ${status}`);
+        const checklistSummary =
+          checklistEntries.length > 0
+            ? `Catatan fisik: ${checklistEntries.join(', ')}`
+            : 'Seluruh 6 poin fisik dalam kondisi Baik';
+        items.push({
+          id: `faud-${a.id}`,
+          date: a.date,
+          displayDate: formatDateId(a.date),
+          kind: 'fieldAudit',
+          categoryLabel: 'Audit Lapangan',
+          title: `Audit Fisik: ${a.overallCondition}`,
+          subtitle: `${a.auditCode} · Kunci: ${a.spareKeyState} (${a.spareKeyLocation})`,
+          km: a.odometerKm,
+          notes: [checklistSummary, a.findings ? `Temuan: ${a.findings}` : '']
+            .filter(Boolean)
+            .join('\n'),
+          actor: a.inspectorName,
+          statusLabel: a.overallCondition,
+          photoUrl: a.photoDataUrl,
+          photoTitle: a.photoName ?? `Foto Audit ${a.auditCode}`,
+        });
+      });
+
     return items.sort((a, b) => b.date.localeCompare(a.date));
-  }, [vehicle, db.fleetLogs, db.vehicleLoans, db.spareKeyLogs]);
+  }, [vehicle, db.fleetLogs, db.vehicleLoans, db.spareKeyLogs, db.fieldAudits]);
 
   // Combined Service / PP + Tax Budget records (Service History Control Card)
   const serviceEntries = useMemo<TimelineEntry[]>(() => {
@@ -306,7 +342,9 @@ export function VehicleControlCardModal({
   }, [vehicle, db.fleetLogs, linkedTaxRecords, mode, filteredEntries]);
 
   const operationalStats = useMemo(() => {
-    if (!vehicle) return { totalLoans: 0, activeLoans: 0, inspections: 0, keyChecks: 0 };
+    if (!vehicle) {
+      return { totalLoans: 0, activeLoans: 0, inspections: 0, fieldAudits: 0, keyChecks: 0 };
+    }
     const loans = db.vehicleLoans.filter((l) => l.vehicleId === vehicle.id);
     return {
       totalLoans: loans.length,
@@ -314,13 +352,15 @@ export function VehicleControlCardModal({
       inspections: db.fleetLogs.filter(
         (l) => l.vehicleId === vehicle.id && l.recordType === 'Inspeksi Rutin'
       ).length,
+      fieldAudits: (db.fieldAudits ?? []).filter((a) => a.vehicleId === vehicle.id).length,
       keyChecks: db.spareKeyLogs.filter((k) => k.vehicleId === vehicle.id).length,
     };
-  }, [vehicle, db.vehicleLoans, db.fleetLogs, db.spareKeyLogs]);
+  }, [vehicle, db.vehicleLoans, db.fleetLogs, db.spareKeyLogs, db.fieldAudits]);
 
   if (!vehicle) return null;
 
   const stnkDays = daysUntil(vehicle.stnkDueDate);
+  const kirDays = vehicle.kirRequired && vehicle.kirExpiryDate ? daysUntil(vehicle.kirExpiryDate) : null;
 
   function handlePrint() {
     document.body.classList.add('printing-control-card');
@@ -575,6 +615,62 @@ export function VehicleControlCardModal({
                     </p>
                   </div>
                   <div className="sm:col-span-2">
+                    <p className="text-xs text-slate-500">Status &amp; Masa Aktif Uji KIR</p>
+                    {vehicle.kirRequired ? (
+                      <div className="mt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs">
+                        <span className="inline-flex px-1.5 py-0.5 rounded bg-blue-50 text-blue-800 border border-blue-200 font-semibold">
+                          Wajib KIR
+                        </span>
+                        {vehicle.kirNumber && (
+                          <span className="font-mono text-slate-700">No: {vehicle.kirNumber}</span>
+                        )}
+                        <span
+                          className={`font-mono tabular-nums font-medium ${
+                            kirDays !== null && kirDays < 0
+                              ? 'text-red-700'
+                              : kirDays !== null && kirDays <= db.settings.reminderDaysStnk
+                                ? 'text-amber-800'
+                                : 'text-slate-900'
+                          }`}
+                        >
+                          {vehicle.kirExpiryDate
+                            ? `s/d ${formatDateId(vehicle.kirExpiryDate)}`
+                            : 'Belum diatur'}
+                          {kirDays !== null && kirDays <= db.settings.reminderDaysStnk
+                            ? ` (${formatDueLabel(kirDays)})`
+                            : ''}
+                        </span>
+                        {vehicle.kirLastTestDate && (
+                          <span className="text-slate-500">
+                            Uji terakhir: {formatDateId(vehicle.kirLastTestDate)}
+                          </span>
+                        )}
+                        {vehicle.kirCost !== undefined && vehicle.kirCost > 0 && (
+                          <span className="font-mono tabular-nums text-slate-600">
+                            {formatRupiah(vehicle.kirCost)}
+                          </span>
+                        )}
+                        {vehicle.kirPhotoDataUrl && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPreviewPhoto({
+                                url: vehicle.kirPhotoDataUrl!,
+                                title: vehicle.kirPhotoName ?? `Buku KIR ${vehicle.plateNumber}`,
+                              })
+                            }
+                            className="inline-flex items-center gap-1 text-blue-800 hover:underline font-medium cursor-pointer print-hidden"
+                          >
+                            <ImageIcon className="w-3.5 h-3.5" />
+                            Lihat Buku KIR
+                          </button>
+                        )}
+                      </div>
+                    ) : (
+                      <p className="text-sm font-medium text-slate-600 mt-0.5">Tidak Wajib KIR</p>
+                    )}
+                  </div>
+                  <div className="sm:col-span-2">
                     <p className="text-xs text-slate-500">Lokasi Kunci Cadangan &amp; Cek Terakhir</p>
                     <p className="font-medium text-slate-900 mt-0.5">
                       {vehicle.spareKeyLocation}
@@ -715,7 +811,7 @@ export function VehicleControlCardModal({
 
           {/* Summary KPIs tailored per Mode */}
           {mode === 'general' ? (
-            <section className="grid grid-cols-2 lg:grid-cols-4 gap-3 print-break-inside-avoid">
+            <section className="grid grid-cols-2 lg:grid-cols-5 gap-3 print-break-inside-avoid">
               <div className="border border-slate-200 rounded-md p-4 bg-slate-50/70">
                 <p className="text-xs text-slate-500">Total Peminjaman</p>
                 <p className="text-xl font-bold font-mono tabular-nums text-slate-900 mt-1">
@@ -726,6 +822,12 @@ export function VehicleControlCardModal({
                 <p className="text-xs text-slate-500">Peminjaman Aktif</p>
                 <p className="text-xl font-bold font-mono tabular-nums text-blue-800 mt-1">
                   {operationalStats.activeLoans}
+                </p>
+              </div>
+              <div className="border border-slate-200 rounded-md p-4 bg-slate-50/70">
+                <p className="text-xs text-slate-500">Audit Lapangan</p>
+                <p className="text-xl font-bold font-mono tabular-nums text-emerald-800 mt-1">
+                  {operationalStats.fieldAudits}
                 </p>
               </div>
               <div className="border border-slate-200 rounded-md p-4 bg-slate-50/70">
@@ -822,6 +924,7 @@ export function VehicleControlCardModal({
                 ? (
                     [
                       { id: 'all', label: 'Semua' },
+                      { id: 'fieldAudit', label: 'Audit Lapangan' },
                       { id: 'loan', label: 'Peminjaman' },
                       { id: 'inspection', label: 'Inspeksi Rutin' },
                       { id: 'key', label: 'Cek Kunci' },
@@ -879,7 +982,7 @@ export function VehicleControlCardModal({
                         ? Car
                         : entry.kind === 'key'
                           ? KeyRound
-                          : entry.kind === 'inspection'
+                          : entry.kind === 'inspection' || entry.kind === 'fieldAudit'
                             ? ClipboardCheck
                             : Wrench;
 
@@ -978,7 +1081,7 @@ export function VehicleControlCardModal({
                             <span className="text-slate-500">
                               {entry.kind === 'loan'
                                 ? 'Diserahkan:'
-                                : entry.kind === 'key'
+                                : entry.kind === 'key' || entry.kind === 'fieldAudit'
                                   ? 'Diperiksa:'
                                   : 'Petugas:'}{' '}
                               {entry.actor}

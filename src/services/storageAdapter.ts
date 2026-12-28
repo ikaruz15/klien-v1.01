@@ -62,6 +62,13 @@ function migrateVehicle(v: Partial<Vehicle>, fallback: Vehicle | undefined, idx:
     deactivatedAt: v.deactivatedAt,
     deactivatedBy: v.deactivatedBy,
     deactivationReason: v.deactivationReason,
+    kirRequired: v.kirRequired ?? fallback?.kirRequired,
+    kirNumber: v.kirNumber ?? fallback?.kirNumber,
+    kirLastTestDate: v.kirLastTestDate ?? fallback?.kirLastTestDate,
+    kirExpiryDate: v.kirExpiryDate ?? fallback?.kirExpiryDate,
+    kirCost: v.kirCost ?? fallback?.kirCost,
+    kirPhotoDataUrl: v.kirPhotoDataUrl ?? fallback?.kirPhotoDataUrl,
+    kirPhotoName: v.kirPhotoName ?? fallback?.kirPhotoName,
   };
 }
 
@@ -180,6 +187,9 @@ export const storageAdapter = {
         spareKeyLogs: Array.isArray(parsed.spareKeyLogs)
           ? parsed.spareKeyLogs
           : defaults.spareKeyLogs,
+        fieldAudits: Array.isArray(parsed.fieldAudits)
+          ? parsed.fieldAudits
+          : defaults.fieldAudits,
         locations: Array.isArray(parsed.locations) ? parsed.locations : defaults.locations,
         categories: Array.isArray(parsed.categories) ? parsed.categories : defaults.categories,
         buildingTickets: Array.isArray(parsed.buildingTickets)

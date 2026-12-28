@@ -150,6 +150,22 @@ export const hrgaService = {
           severity: plateDays < 0 ? 'overdue' : plateDays <= 14 ? 'warning' : 'upcoming',
         });
       }
+
+      if (v.kirRequired && v.kirExpiryDate) {
+        const kirDays = daysUntil(v.kirExpiryDate);
+        if (kirDays <= threshold) {
+          alerts.push({
+            id: `${v.id}-kir`,
+            vehicleId: v.id,
+            plateNumber: v.plateNumber,
+            brandModel: v.brandModel,
+            alertType: 'Uji KIR',
+            dueDate: v.kirExpiryDate,
+            daysLeft: kirDays,
+            severity: kirDays < 0 ? 'overdue' : kirDays <= 14 ? 'warning' : 'upcoming',
+          });
+        }
+      }
     }
 
     return alerts.sort((a, b) => a.daysLeft - b.daysLeft);

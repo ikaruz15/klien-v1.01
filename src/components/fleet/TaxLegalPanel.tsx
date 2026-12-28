@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Pencil, Plus, Search, Trash2, X } from 'lucide-react';
+import { Image as ImageIcon, Pencil, Plus, Search, Trash2, X } from 'lucide-react';
 import { useHrga } from '../../context/HrgaContext';
 import type { VehicleTaxRecord } from '../../types/hrga';
 import {
@@ -11,6 +11,7 @@ import {
 } from '../../utils/format';
 import { isAdminOrDev } from '../../utils/permissions';
 import { CurrencyInput } from '../ui/CurrencyInput';
+import { ImageUploadField } from '../ui/ImageUploadField';
 import { SearchableSelect } from '../ui/SearchableSelect';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
 
@@ -53,6 +54,15 @@ export function TaxLegalPanel({ onOpenControlCard }: TaxLegalPanelProps) {
   const [budgetYear, setBudgetYear] = useState(new Date().getFullYear());
   const [kitchenLocation, setKitchenLocation] = useState('');
   const [notes, setNotes] = useState('');
+  // KIR form state
+  const [kirRequired, setKirRequired] = useState(false);
+  const [kirNumber, setKirNumber] = useState('');
+  const [kirLastTestDate, setKirLastTestDate] = useState('');
+  const [kirExpiryDate, setKirExpiryDate] = useState('');
+  const [kirCost, setKirCost] = useState(0);
+  const [kirPhotoDataUrl, setKirPhotoDataUrl] = useState<string | undefined>(undefined);
+  const [kirPhotoName, setKirPhotoName] = useState<string | undefined>(undefined);
+  const [kirPreview, setKirPreview] = useState<{ url: string; title: string } | null>(null);
 
   const records = useMemo(() => db.taxRecords ?? [], [db.taxRecords]);
 
@@ -67,11 +77,15 @@ export function TaxLegalPanel({ onOpenControlCard }: TaxLegalPanelProps) {
     return records
       .filter((r) => {
         if (yearFilter !== 'all' && String(r.budgetYear) !== yearFilter) return false;
-        if (dueFilter === 'due' && daysUntil(r.annualTaxDueDate) > db.settings.reminderDaysStnk) {
-          return false;
+        if (dueFilter === 'due') {
+          const taxDue = daysUntil(r.annualTaxDueDate) <= db.settings.reminderDaysStnk;
+          const kirDue =
+            Boolean(r.kirRequired && r.kirExpiryDate) &&
+            daysUntil(r.kirExpiryDate!) <= db.settings.reminderDaysStnk;
+          if (!taxDue && !kirDue) return false;
         }
         if (q) {
-          const hay = `${r.unitCode} ${r.plateNumber} ${r.oldPlateNumber ?? ''} ${r.kitchenLocation} ${r.requestMonth} ${r.budgetYear} ${r.notes ?? ''}`.toLowerCase();
+          const hay = `${r.unitCode} ${r.plateNumber} ${r.oldPlateNumber ?? ''} ${r.kitchenLocation} ${r.requestMonth} ${r.budgetYear} ${r.kirNumber ?? ''} ${r.notes ?? ''}`.toLowerCase();
           if (!hay.includes(q)) return false;
         }
         return true;
@@ -106,6 +120,13 @@ export function TaxLegalPanel({ onOpenControlCard }: TaxLegalPanelProps) {
     setBudgetYear(new Date().getFullYear());
     setKitchenLocation(firstVeh?.assignedUnit ?? '');
     setNotes('');
+    setKirRequired(Boolean(firstVeh?.kirRequired));
+    setKirNumber(firstVeh?.kirNumber ?? '');
+    setKirLastTestDate(firstVeh?.kirLastTestDate ?? '');
+    setKirExpiryDate(firstVeh?.kirExpiryDate ?? '');
+    setKirCost(firstVeh?.kirCost ?? 0);
+    setKirPhotoDataUrl(firstVeh?.kirPhotoDataUrl);
+    setKirPhotoName(firstVeh?.kirPhotoName);
     setFormOpen(true);
   }
 
@@ -119,6 +140,13 @@ export function TaxLegalPanel({ onOpenControlCard }: TaxLegalPanelProps) {
     setBudgetYear(rec.budgetYear);
     setKitchenLocation(rec.kitchenLocation);
     setNotes(rec.notes ?? '');
+    setKirRequired(Boolean(rec.kirRequired));
+    setKirNumber(rec.kirNumber ?? '');
+    setKirLastTestDate(rec.kirLastTestDate ?? '');
+    setKirExpiryDate(rec.kirExpiryDate ?? '');
+    setKirCost(rec.kirCost ?? 0);
+    setKirPhotoDataUrl(rec.kirPhotoDataUrl);
+    setKirPhotoName(rec.kirPhotoName);
     setFormOpen(true);
   }
 
@@ -129,6 +157,13 @@ export function TaxLegalPanel({ onOpenControlCard }: TaxLegalPanelProps) {
       setStnk5YearExpiry(v.plate5YearDueDate);
       setAnnualTaxDueDate(v.stnkDueDate);
       setKitchenLocation(v.assignedUnit);
+      setKirRequired(Boolean(v.kirRequired));
+      setKirNumber(v.kirNumber ?? '');
+      setKirLastTestDate(v.kirLastTestDate ?? '');
+      setKirExpiryDate(v.kirExpiryDate ?? '');
+      setKirCost(v.kirCost ?? 0);
+      setKirPhotoDataUrl(v.kirPhotoDataUrl);
+      setKirPhotoName(v.kirPhotoName);
     }
   }
 
@@ -155,6 +190,13 @@ export function TaxLegalPanel({ onOpenControlCard }: TaxLegalPanelProps) {
       budgetYear: Number(budgetYear) || new Date().getFullYear(),
       kitchenLocation: kitchenLocation.trim() || v.assignedUnit,
       notes: notes.trim() || undefined,
+      kirRequired,
+      kirNumber: kirRequired ? kirNumber.trim() || undefined : undefined,
+      kirLastTestDate: kirRequired ? kirLastTestDate || undefined : undefined,
+      kirExpiryDate: kirRequired ? kirExpiryDate || undefined : undefined,
+      kirCost: kirRequired ? kirCost : undefined,
+      kirPhotoDataUrl: kirRequired ? kirPhotoDataUrl : undefined,
+      kirPhotoName: kirRequired ? kirPhotoName : undefined,
     };
     const ok = editing
       ? updateTaxRecord({ ...editing, ...payload })
@@ -249,6 +291,7 @@ export function TaxLegalPanel({ onOpenControlCard }: TaxLegalPanelProps) {
                     <th className="py-3 px-4">Nopol Aktif / Lama</th>
                     <th className="py-3 px-4">STNK 5 Thn</th>
                     <th className="py-3 px-4">Jatuh Tempo Pajak Thn</th>
+                    <th className="py-3 px-4">Data Uji KIR</th>
                     <th className="py-3 px-4 text-right">Nominal Budget (Rp)</th>
                     <th className="py-3 px-4">Bulan Dana</th>
                     <th className="py-3 px-4">Tahun</th>
@@ -297,6 +340,56 @@ export function TaxLegalPanel({ onOpenControlCard }: TaxLegalPanelProps) {
                           </p>
                           {isDue && (
                             <p className="text-[11px] text-slate-500">{formatDueLabel(days)}</p>
+                          )}
+                        </td>
+                        <td className="py-3 px-4 whitespace-nowrap">
+                          {rec.kirRequired ? (
+                            <div className="space-y-0.5">
+                              <span className="inline-flex px-1.5 py-0.5 rounded bg-blue-50 text-blue-800 border border-blue-200 text-[10px] font-semibold">
+                                Wajib KIR
+                              </span>
+                              {rec.kirNumber && (
+                                <p className="font-mono text-[11px] text-slate-700">
+                                  {rec.kirNumber}
+                                </p>
+                              )}
+                              {rec.kirExpiryDate && (
+                                <p
+                                  className={`font-mono tabular-nums text-[11px] font-medium ${
+                                    daysUntil(rec.kirExpiryDate) < 0
+                                      ? 'text-red-700'
+                                      : daysUntil(rec.kirExpiryDate) <=
+                                          db.settings.reminderDaysStnk
+                                        ? 'text-amber-800'
+                                        : 'text-slate-700'
+                                  }`}
+                                >
+                                  s/d {formatDateId(rec.kirExpiryDate)}
+                                </p>
+                              )}
+                              {rec.kirCost !== undefined && rec.kirCost > 0 && (
+                                <p className="font-mono tabular-nums text-[11px] text-slate-500">
+                                  {formatRupiah(rec.kirCost)}
+                                </p>
+                              )}
+                              {rec.kirPhotoDataUrl && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setKirPreview({
+                                      url: rec.kirPhotoDataUrl!,
+                                      title: rec.kirPhotoName ?? `Buku KIR ${rec.plateNumber}`,
+                                    })
+                                  }
+                                  className="inline-flex items-center gap-1 text-[11px] text-blue-800 hover:underline font-medium cursor-pointer"
+                                >
+                                  <ImageIcon className="w-3 h-3" />
+                                  Buku KIR
+                                </button>
+                              )}
+                            </div>
+                          ) : (
+                            <span className="text-[11px] text-slate-400">Tidak wajib</span>
                           )}
                         </td>
                         <td className="py-3 px-4 text-right font-mono tabular-nums font-semibold text-slate-900 whitespace-nowrap">
@@ -397,6 +490,46 @@ export function TaxLegalPanel({ onOpenControlCard }: TaxLegalPanelProps) {
                       <div>
                         <span className="text-slate-400">Dapur:</span> {rec.kitchenLocation}
                       </div>
+                      <div className="col-span-2">
+                        <span className="text-slate-400">Uji KIR:</span>{' '}
+                        {rec.kirRequired ? (
+                          <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-0.5 text-slate-800">
+                            <span className="font-semibold text-blue-800">Wajib</span>
+                            {rec.kirNumber && <span className="font-mono">{rec.kirNumber}</span>}
+                            {rec.kirExpiryDate && (
+                              <span
+                                className={`font-mono font-medium ${
+                                  daysUntil(rec.kirExpiryDate) < 0
+                                    ? 'text-red-700'
+                                    : daysUntil(rec.kirExpiryDate) <=
+                                        db.settings.reminderDaysStnk
+                                      ? 'text-amber-800'
+                                      : 'text-slate-800'
+                                }`}
+                              >
+                                s/d {formatDateId(rec.kirExpiryDate)}
+                              </span>
+                            )}
+                            {rec.kirPhotoDataUrl && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setKirPreview({
+                                    url: rec.kirPhotoDataUrl!,
+                                    title: rec.kirPhotoName ?? `Buku KIR ${rec.plateNumber}`,
+                                  })
+                                }
+                                className="inline-flex items-center gap-1 text-blue-800 font-medium underline"
+                              >
+                                <ImageIcon className="w-3 h-3" />
+                                Foto KIR
+                              </button>
+                            )}
+                          </span>
+                        ) : (
+                          <span className="text-slate-400">Tidak wajib</span>
+                        )}
+                      </div>
                     </div>
                     {canManage && (
                       <div className="flex justify-end gap-2 pt-1">
@@ -435,7 +568,7 @@ export function TaxLegalPanel({ onOpenControlCard }: TaxLegalPanelProps) {
           <form
             onClick={(e) => e.stopPropagation()}
             onSubmit={handleSubmit}
-            className="w-full max-w-lg bg-white border border-slate-200 rounded-md overflow-hidden"
+            className="w-full max-w-lg max-h-[92vh] bg-white border border-slate-200 rounded-md flex flex-col overflow-hidden"
           >
             <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
               <h3 className="text-sm font-semibold text-slate-900">
@@ -451,7 +584,7 @@ export function TaxLegalPanel({ onOpenControlCard }: TaxLegalPanelProps) {
               </button>
             </div>
 
-            <div className="p-5 space-y-4">
+            <div className="p-5 space-y-4 overflow-y-auto flex-1">
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1.5">
                   Pilih Unit (ID Unit / Nopol) *
@@ -542,6 +675,96 @@ export function TaxLegalPanel({ onOpenControlCard }: TaxLegalPanelProps) {
                 </div>
               </div>
 
+              {/* Data Uji KIR */}
+              <div className="pt-3 border-t border-slate-200 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-xs font-semibold text-slate-800">Data Uji KIR</p>
+                  <div className="inline-flex rounded-md border border-slate-300 overflow-hidden text-xs">
+                    <button
+                      type="button"
+                      onClick={() => setKirRequired(true)}
+                      className={`px-3 py-1 font-medium cursor-pointer ${
+                        kirRequired ? 'bg-blue-800 text-white' : 'bg-white text-slate-700'
+                      }`}
+                    >
+                      Wajib: Ya
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setKirRequired(false)}
+                      className={`px-3 py-1 font-medium cursor-pointer border-l border-slate-300 ${
+                        !kirRequired ? 'bg-slate-800 text-white' : 'bg-white text-slate-700'
+                      }`}
+                    >
+                      Tidak
+                    </button>
+                  </div>
+                </div>
+
+                {kirRequired && (
+                  <div className="space-y-3 bg-slate-50 border border-slate-200 rounded-md p-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs font-medium text-slate-700 mb-1">
+                          No. Uji KIR
+                        </label>
+                        <input
+                          type="text"
+                          value={kirNumber}
+                          onChange={(e) => setKirNumber(e.target.value)}
+                          placeholder="Contoh: JKT-123456"
+                          className="w-full h-10 px-3 rounded-md border border-slate-300 bg-white text-sm font-mono text-slate-900"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-slate-700 mb-1">
+                          Biaya Uji KIR (Rp)
+                        </label>
+                        <CurrencyInput
+                          id="tax-kir-cost"
+                          value={kirCost}
+                          onChange={setKirCost}
+                          placeholder="0"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-slate-700 mb-1">
+                          Tanggal Uji Terakhir
+                        </label>
+                        <input
+                          type="date"
+                          value={kirLastTestDate}
+                          onChange={(e) => setKirLastTestDate(e.target.value)}
+                          className="w-full h-10 px-3 rounded-md border border-slate-300 bg-white text-sm text-slate-900"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-slate-700 mb-1">
+                          Masa Aktif / Jatuh Tempo KIR
+                        </label>
+                        <input
+                          type="date"
+                          value={kirExpiryDate}
+                          onChange={(e) => setKirExpiryDate(e.target.value)}
+                          className="w-full h-10 px-3 rounded-md border border-slate-300 bg-white text-sm text-slate-900"
+                        />
+                      </div>
+                    </div>
+
+                    <ImageUploadField
+                      label="Foto Buku KIR (Opsional)"
+                      helperText="JPG/PNG/WebP untuk preview buku KIR."
+                      value={kirPhotoDataUrl}
+                      fileName={kirPhotoName}
+                      onChange={(url, name) => {
+                        setKirPhotoDataUrl(url);
+                        setKirPhotoName(name);
+                      }}
+                    />
+                  </div>
+                )}
+              </div>
+
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1.5">
                   Catatan (Opsional)
@@ -587,6 +810,39 @@ export function TaxLegalPanel({ onOpenControlCard }: TaxLegalPanelProps) {
           setDeleteId(null);
         }}
       />
+
+      {kirPreview && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/80 flex items-center justify-center p-4"
+          onClick={() => setKirPreview(null)}
+          role="dialog"
+          aria-modal="true"
+        >
+          <div
+            className="relative max-w-2xl w-full bg-white rounded-md border border-slate-200 overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between px-4 py-3 border-b border-slate-200">
+              <p className="text-sm font-semibold text-slate-900 truncate">{kirPreview.title}</p>
+              <button
+                type="button"
+                onClick={() => setKirPreview(null)}
+                className="p-1 text-slate-500 hover:text-slate-900 cursor-pointer"
+                aria-label="Tutup preview"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="bg-slate-100 flex items-center justify-center max-h-[75vh] overflow-auto">
+              <img
+                src={kirPreview.url}
+                alt={kirPreview.title}
+                className="max-h-[75vh] w-auto object-contain"
+              />
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

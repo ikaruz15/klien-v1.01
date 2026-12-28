@@ -29,6 +29,7 @@ import { formatDateId, formatNumberId, getRelativeIsoDate } from '../../utils/fo
 import { isAdminOrDev, isDeveloper } from '../../utils/permissions';
 import { loadPersistedUiState, savePersistedUiState } from '../../utils/sessionState';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
+import { CurrencyInput } from '../ui/CurrencyInput';
 import { AvailabilityBadge } from '../ui/UnitBadges';
 import { ImportDataPanel } from '../settings/ImportDataPanel';
 import { UserManagementPanel } from '../settings/UserManagementPanel';
@@ -147,6 +148,11 @@ export function SettingsPage() {
   const [vKeyState, setVKeyState] = useState<SpareKeyState>('Ada');
   const [vKeyLocation, setVKeyLocation] = useState('Brankas HRGA');
   const [vUnit, setVUnit] = useState('');
+  const [vKirRequired, setVKirRequired] = useState(false);
+  const [vKirNumber, setVKirNumber] = useState('');
+  const [vKirLastDate, setVKirLastDate] = useState('');
+  const [vKirExpiryDate, setVKirExpiryDate] = useState('');
+  const [vKirCost, setVKirCost] = useState(0);
 
   // Add Location form state
   const [lName, setLName] = useState('');
@@ -284,6 +290,11 @@ export function SettingsPage() {
       spareKeyState: vKeyState,
       spareKeyLocation: vKeyLocation.trim() || 'Brankas HRGA',
       assignedUnit: vUnit.trim() || 'Operasional Umum',
+      kirRequired: vKirRequired,
+      kirNumber: vKirRequired ? vKirNumber.trim() || undefined : undefined,
+      kirLastTestDate: vKirRequired ? vKirLastDate || undefined : undefined,
+      kirExpiryDate: vKirRequired ? vKirExpiryDate || undefined : undefined,
+      kirCost: vKirRequired ? vKirCost : undefined,
     });
     setVUnitCode('');
     setVPlate('');
@@ -300,6 +311,11 @@ export function SettingsPage() {
     setVKaroseri('');
     setVUnit('');
     setVKm(0);
+    setVKirRequired(false);
+    setVKirNumber('');
+    setVKirLastDate('');
+    setVKirExpiryDate('');
+    setVKirCost(0);
   }
 
   function handleAddLocation(e: React.FormEvent) {
@@ -821,6 +837,60 @@ export function SettingsPage() {
                     placeholder="Contoh: Brankas HRGA · Rak A-04"
                     className="w-full h-10 px-3 rounded-md border border-slate-300 bg-white text-xs text-slate-900"
                   />
+                </div>
+                <div className="sm:col-span-2 lg:col-span-3 pt-2 border-t border-slate-100 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-xs font-semibold text-slate-700">Data Uji KIR</p>
+                    <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={vKirRequired}
+                        onChange={(e) => setVKirRequired(e.target.checked)}
+                        className="rounded border-slate-300"
+                      />
+                      Wajib Uji KIR
+                    </label>
+                  </div>
+                  {vKirRequired && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 bg-slate-50 border border-slate-200 rounded-md p-3">
+                      <div>
+                        <label className="block text-[11px] text-slate-500 mb-1">No. Uji KIR</label>
+                        <input
+                          type="text"
+                          value={vKirNumber}
+                          onChange={(e) => setVKirNumber(e.target.value)}
+                          placeholder="JKT-123456"
+                          className="w-full h-10 px-3 rounded-md border border-slate-300 bg-white text-xs font-mono text-slate-900"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] text-slate-500 mb-1">Tgl Uji Terakhir</label>
+                        <input
+                          type="date"
+                          value={vKirLastDate}
+                          onChange={(e) => setVKirLastDate(e.target.value)}
+                          className="w-full h-10 px-3 rounded-md border border-slate-300 bg-white text-xs text-slate-900"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] text-slate-500 mb-1">Masa Aktif KIR Berikutnya</label>
+                        <input
+                          type="date"
+                          value={vKirExpiryDate}
+                          onChange={(e) => setVKirExpiryDate(e.target.value)}
+                          className="w-full h-10 px-3 rounded-md border border-slate-300 bg-white text-xs text-slate-900"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] text-slate-500 mb-1">Biaya Uji KIR (Rp)</label>
+                        <CurrencyInput
+                          value={vKirCost}
+                          onChange={setVKirCost}
+                          placeholder="0"
+                        />
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
               <button

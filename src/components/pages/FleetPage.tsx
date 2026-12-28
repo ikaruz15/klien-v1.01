@@ -6,6 +6,7 @@ import {
   Check,
   FileText,
   Gauge,
+  Image as ImageIcon,
   KeyRound,
   Lock,
   Plus,
@@ -41,6 +42,7 @@ import { VehicleLoansPanel } from '../fleet/VehicleLoansPanel';
 import { TaxLegalPanel } from '../fleet/TaxLegalPanel';
 import { ServiceHistoryPpPanel } from '../fleet/ServiceHistoryPpPanel';
 import { PlacementPanel } from '../fleet/PlacementPanel';
+import { FieldAuditPanel } from '../fleet/FieldAuditPanel';
 import {
   loadPersistedUiState,
   savePersistedUiState,
@@ -89,7 +91,7 @@ export function FleetPage() {
   const persisted = useMemo(() => loadPersistedUiState(), []);
 
   const [tab, setTab] = useState<
-    'units' | 'placement' | 'tax' | 'serviceHistory' | 'form' | 'loans'
+    'units' | 'placement' | 'tax' | 'serviceHistory' | 'form' | 'loans' | 'fieldAudit'
   >(persisted.fleetTab);
   const [searchQuery, setSearchQuery] = useState(persisted.fleetSearch);
   const [selectedVehicleId, setSelectedVehicleId] = useState<string>(
@@ -240,7 +242,14 @@ export function FleetPage() {
       if (dueFilter === 'due') {
         const stnkDays = daysUntil(v.stnkDueDate);
         const plateDays = daysUntil(v.plate5YearDueDate);
-        return stnkDays <= db.settings.reminderDaysStnk || plateDays <= db.settings.reminderDaysStnk;
+        const kirDue =
+          Boolean(v.kirRequired && v.kirExpiryDate) &&
+          daysUntil(v.kirExpiryDate!) <= db.settings.reminderDaysStnk;
+        return (
+          stnkDays <= db.settings.reminderDaysStnk ||
+          plateDays <= db.settings.reminderDaysStnk ||
+          kirDue
+        );
       }
       return true;
     });
@@ -431,6 +440,17 @@ export function FleetPage() {
             >
               Peminjaman ({activeLoansCount})
             </button>
+            <button
+              type="button"
+              onClick={() => setTab('fieldAudit')}
+              className={`px-3 py-1.5 rounded text-xs sm:text-sm font-medium whitespace-nowrap cursor-pointer transition-colors ${
+                tab === 'fieldAudit'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Audit Lapangan ({(db.fieldAudits ?? []).length})
+            </button>
           </div>
         </div>
 
@@ -539,6 +559,20 @@ export function FleetPage() {
                           STNK: {formatDateId(v.stnkDueDate)}
                           {isDue ? ` (${formatDueLabel(stnkDays)})` : ''}
                         </span>
+                        {v.kirRequired && (
+                          <span
+                            className={`text-xs ${
+                              v.kirExpiryDate && daysUntil(v.kirExpiryDate) < 0
+                                ? 'text-red-700 font-medium'
+                                : v.kirExpiryDate &&
+                                    daysUntil(v.kirExpiryDate) <= db.settings.reminderDaysStnk
+                                  ? 'text-amber-800 font-medium'
+                                  : 'text-slate-500'
+                            }`}
+                          >
+                            KIR: {v.kirExpiryDate ? formatDateId(v.kirExpiryDate) : 'Wajib'}
+                          </span>
+                        )}
                       </div>
 
                       <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
@@ -697,6 +731,72 @@ export function FleetPage() {
                         <p className="text-sm font-medium text-slate-900">
                           {selectedVehicle.spareKeyLocation}
                         </p>
+                      </div>
+                    </div>
+
+                    <div className="sm:col-span-2 flex items-start gap-2.5 pt-2 border-t border-slate-100">
+                      <Calendar className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
+                      <div className="flex-1 min-w-0">
+                        <p className="text-xs text-slate-500">Status Uji KIR</p>
+                        {selectedVehicle.kirRequired ? (
+                          <div className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+                            <span className="inline-flex px-1.5 py-0.5 rounded bg-blue-50 text-blue-800 border border-blue-200 font-semibold">
+                              Wajib KIR
+                            </span>
+                            {selectedVehicle.kirNumber && (
+                              <span className="font-mono text-slate-700">
+                                No: {selectedVehicle.kirNumber}
+                              </span>
+                            )}
+                            <span
+                              className={`font-mono tabular-nums font-medium ${
+                                selectedVehicle.kirExpiryDate &&
+                                daysUntil(selectedVehicle.kirExpiryDate) < 0
+                                  ? 'text-red-700'
+                                  : selectedVehicle.kirExpiryDate &&
+                                      daysUntil(selectedVehicle.kirExpiryDate) <=
+                                        db.settings.reminderDaysStnk
+                                    ? 'text-amber-800'
+                                    : 'text-slate-900'
+                              }`}
+                            >
+                              Masa Aktif:{' '}
+                              {selectedVehicle.kirExpiryDate
+                                ? formatDateId(selectedVehicle.kirExpiryDate)
+                                : '-'}
+                              {selectedVehicle.kirExpiryDate &&
+                                daysUntil(selectedVehicle.kirExpiryDate) <=
+                                  db.settings.reminderDaysStnk &&
+                                ` (${formatDueLabel(daysUntil(selectedVehicle.kirExpiryDate))})`}
+                            </span>
+                            {selectedVehicle.kirCost !== undefined && selectedVehicle.kirCost > 0 && (
+                              <span className="font-mono tabular-nums text-slate-600">
+                                Biaya: {formatRupiah(selectedVehicle.kirCost)}
+                              </span>
+                            )}
+                            {selectedVehicle.kirPhotoDataUrl && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setPreviewPhoto({
+                                    url: selectedVehicle.kirPhotoDataUrl!,
+                                    title:
+                                      selectedVehicle.kirPhotoName ??
+                                      `Buku KIR ${selectedVehicle.plateNumber}`,
+                                  })
+                                }
+                                className="inline-flex items-center gap-1 text-blue-800 hover:underline font-medium cursor-pointer"
+                              >
+                                <ImageIcon className="w-3.5 h-3.5" />
+                                Lihat Buku KIR
+                              </button>
+                            )}
+                          </div>
+                        ) : (
+                          <p className="text-sm font-medium text-slate-600 mt-0.5">
+                            Tidak Wajib KIR
+                          </p>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -930,6 +1030,16 @@ export function FleetPage() {
       {/* TAB 2: Pajak & Legal */}
       {tab === 'tax' && (
         <TaxLegalPanel
+          onOpenControlCard={(vehId, mode) => {
+            setControlCardVehicleId(vehId);
+            setControlCardMode(mode);
+          }}
+        />
+      )}
+
+      {/* TAB 2B: Audit Lapangan */}
+      {tab === 'fieldAudit' && (
+        <FieldAuditPanel
           onOpenControlCard={(vehId, mode) => {
             setControlCardVehicleId(vehId);
             setControlCardMode(mode);

@@ -1,5 +1,9 @@
 export const DEFAULT_APP_NAME = 'HRGA Ops';
+export const DEFAULT_APP_TAGLINE = 'Sistem Operasional & Fasilitas';
 export const DEFAULT_ORG_NAME = 'Operasional HRGA';
+export const DEFAULT_LOGO_URL = '/logo-hrga.svg';
+export const DEFAULT_FAVICON_URL = '/favicon.png';
+export const DEFAULT_APPLE_ICON_URL = '/apple-touch-icon.png';
 export const BRANDING_CACHE_KEY = 'hrga_ops_branding_cache_v1';
 
 export interface BrandingConfig {
@@ -10,14 +14,15 @@ export interface BrandingConfig {
 }
 
 /**
- * Validates logo image source URLs so only safe HTTP(S) or image data URIs can render.
+ * Validates logo image source URLs so only safe HTTP(S), root-relative paths, or image data URIs can render.
  */
 export function getSafeLogoSrc(raw?: string | null): string | undefined {
   if (!raw || typeof raw !== 'string') return undefined;
   const trimmed = raw.trim();
   if (!trimmed) return undefined;
   if (/^https?:\/\//i.test(trimmed)) return trimmed;
-  if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(trimmed)) return trimmed;
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) return trimmed;
+  if (/^data:image\/(png|jpeg|jpg|webp|gif|svg\+xml);base64,/i.test(trimmed)) return trimmed;
   return undefined;
 }
 
@@ -129,16 +134,21 @@ function upsertLinkIcon(rel: string, href: string, type?: string): void {
 
 /**
  * Updates browser favicon links (icon, shortcut icon, apple-touch-icon) dynamically
- * from branding logo_url or falls back to a clean monogram SVG favicon.
+ * from branding logo_url or falls back to the replaceable public/logo-hrga.svg & favicon PNG assets.
  */
-export function updateFavicon(logoUrl?: string | null, appName?: string | null): void {
+export function updateFavicon(logoUrl?: string | null, _appName?: string | null): void {
   if (typeof document === 'undefined' || !document.head) return;
   const safeLogo = getSafeLogoSrc(logoUrl);
-  const href = safeLogo ?? buildDefaultFaviconDataUri(appName);
-  const mime = detectFaviconMime(href);
 
-  upsertLinkIcon('icon', href, mime);
-  upsertLinkIcon('shortcut icon', href, mime);
-  upsertLinkIcon('apple-touch-icon', href, mime);
+  if (safeLogo) {
+    const mime = detectFaviconMime(safeLogo);
+    upsertLinkIcon('icon', safeLogo, mime);
+    upsertLinkIcon('shortcut icon', safeLogo, mime);
+    upsertLinkIcon('apple-touch-icon', safeLogo, mime);
+    return;
+  }
+
+  upsertLinkIcon('icon', DEFAULT_LOGO_URL, 'image/svg+xml');
+  upsertLinkIcon('shortcut icon', DEFAULT_FAVICON_URL, 'image/png');
+  upsertLinkIcon('apple-touch-icon', DEFAULT_APPLE_ICON_URL, 'image/png');
 }
-

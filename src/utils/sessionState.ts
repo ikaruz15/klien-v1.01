@@ -10,7 +10,7 @@ export interface PersistedUiState {
   role: UserRole;
   activePage: NavPage;
   // Fleet
-  fleetTab: 'units' | 'placement' | 'tax' | 'serviceHistory' | 'form' | 'loans';
+  fleetTab: 'units' | 'placement' | 'tax' | 'serviceHistory' | 'form' | 'loans' | 'fieldAudit';
   fleetSearch: string;
   fleetDueFilter: 'all' | 'due';
   selectedVehicleId: string;
@@ -100,7 +100,8 @@ function readHashParams(): Partial<PersistedUiState> {
       ftab === 'tax' ||
       ftab === 'serviceHistory' ||
       ftab === 'form' ||
-      ftab === 'loans'
+      ftab === 'loans' ||
+      ftab === 'fieldAudit'
     ) {
       out.fleetTab = ftab;
     }

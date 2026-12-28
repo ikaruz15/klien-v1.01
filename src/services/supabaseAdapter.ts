@@ -4,9 +4,12 @@ import type {
   AssetCategory,
   BuildingLocation,
   BuildingTicket,
+  FieldAuditChecklist,
+  FieldAuditRecord,
   FleetLog,
   HrgaDatabase,
   ImportAuditLog,
+  PhysicalConditionStatus,
   PlacementLocation,
   PlacementMutationStatus,
   PlacementStatus,
@@ -40,6 +43,16 @@ import {
   saveCachedBranding,
   type BrandingConfig,
 } from '../utils/branding';
+import {
+  deleteKirCacheEntry,
+  loadFieldAuditsCache,
+  loadKirCache,
+  saveFieldAuditsCache,
+  saveKirTaxEntry,
+  saveKirVehicleEntry,
+  type CachedFieldAudit,
+  type KirCachedFields,
+} from '../utils/fleetExtrasCache';
 
 type DbRow = Record<string, unknown>;
 
@@ -81,7 +94,13 @@ function mediaKey(table: string, id: string, field: string): string {
 }
 
 async function resolveOrUploadPhoto(params: {
-  table: 'fleet_logs' | 'vehicle_loans' | 'building_tickets';
+  table:
+    | 'fleet_logs'
+    | 'vehicle_loans'
+    | 'building_tickets'
+    | 'vehicles'
+    | 'vehicle_tax_records'
+    | 'field_audits';
   folder: 'fleet-logs' | 'loans' | 'building-tickets';
   recordId: string;
   field: string;
@@ -124,9 +143,62 @@ async function resolveOrUploadPhoto(params: {
 // MAPPERS: snake_case (Supabase) <-> camelCase (Frontend)
 // =====================================================================
 
-function vehicleFromRow(r: DbRow): Vehicle {
+function isMissingTableError(error: { code?: string; message?: string } | null | undefined): boolean {
+  if (!error) return false;
+  return (
+    error.code === '42P01' ||
+    error.code === 'PGRST205' ||
+    /does not exist|could not find the table/i.test(String(error.message ?? ''))
+  );
+}
+
+function isMissingKirColumnError(error: { code?: string; message?: string } | null | undefined): boolean {
+  if (!error) return false;
+  return (
+    error.code === '42703' ||
+    error.code === 'PGRST204' ||
+    /kir_/i.test(String(error.message ?? ''))
+  );
+}
+
+const KIR_ROW_KEYS = [
+  'kir_required',
+  'kir_number',
+  'kir_last_test_date',
+  'kir_expiry_date',
+  'kir_cost',
+  'kir_photo_path',
+  'kir_photo_name',
+] as const;
+
+function stripKirKeys(rows: DbRow[]): DbRow[] {
+  return rows.map((row) => {
+    const copy: DbRow = { ...row };
+    for (const k of KIR_ROW_KEYS) delete copy[k];
+    return copy;
+  });
+}
+
+function vehicleFromRow(
+  r: DbRow,
+  signedMap: Map<string, string>,
+  cachedKir?: KirCachedFields
+): Vehicle {
+  const id = String(r.id);
+  const hasKirCol = Object.prototype.hasOwnProperty.call(r, 'kir_required');
+  const dbKirPhotoPath = optStr(r.kir_photo_path);
+  const effectiveKirPhotoPath = hasKirCol ? dbKirPhotoPath : cachedKir?.kirPhotoPath;
+  if (effectiveKirPhotoPath) {
+    mediaPathMemory.set(mediaKey('vehicles', id, 'kirPhotoDataUrl'), effectiveKirPhotoPath);
+  }
+  const resolvedKirPhoto = effectiveKirPhotoPath
+    ? signedMap.get(effectiveKirPhotoPath) ?? effectiveKirPhotoPath
+    : hasKirCol
+      ? undefined
+      : cachedKir?.kirPhotoDataUrl;
+
   return {
-    id: String(r.id),
+    id,
     unitCode: String(r.unit_code ?? ''),
     plateNumber: String(r.plate_number ?? '-'),
     oldPlateNumber: optStr(r.old_plate_number),
@@ -160,10 +232,39 @@ function vehicleFromRow(r: DbRow): Vehicle {
     deactivatedAt: optStr(r.deactivated_at),
     deactivatedBy: optStr(r.deactivated_by),
     deactivationReason: optStr(r.deactivation_reason),
+    kirRequired: hasKirCol ? Boolean(r.kir_required) : cachedKir?.kirRequired,
+    kirNumber: hasKirCol ? optStr(r.kir_number) : cachedKir?.kirNumber,
+    kirLastTestDate: hasKirCol
+      ? optStr(r.kir_last_test_date)?.slice(0, 10)
+      : cachedKir?.kirLastTestDate,
+    kirExpiryDate: hasKirCol
+      ? optStr(r.kir_expiry_date)?.slice(0, 10)
+      : cachedKir?.kirExpiryDate,
+    kirCost: hasKirCol ? optNum(r.kir_cost) : cachedKir?.kirCost,
+    kirPhotoDataUrl: resolvedKirPhoto,
+    kirPhotoName: hasKirCol ? optStr(r.kir_photo_name) : cachedKir?.kirPhotoName,
   };
 }
 
-function vehicleToRow(v: Vehicle): DbRow {
+async function vehicleToRow(v: Vehicle): Promise<DbRow> {
+  const kirPhotoPath = await resolveOrUploadPhoto({
+    table: 'vehicles',
+    folder: 'fleet-logs',
+    recordId: v.id,
+    field: 'kirPhotoDataUrl',
+    value: v.kirPhotoDataUrl,
+    fileName: v.kirPhotoName ?? `kir-${v.unitCode || v.id}.jpg`,
+  });
+  saveKirVehicleEntry(v.id, {
+    kirRequired: v.kirRequired,
+    kirNumber: v.kirNumber,
+    kirLastTestDate: v.kirLastTestDate,
+    kirExpiryDate: v.kirExpiryDate,
+    kirCost: v.kirCost,
+    kirPhotoPath: kirPhotoPath ?? undefined,
+    kirPhotoDataUrl: !kirPhotoPath ? v.kirPhotoDataUrl : undefined,
+    kirPhotoName: v.kirPhotoName,
+  });
   return {
     id: v.id,
     unit_code: v.unitCode,
@@ -199,13 +300,37 @@ function vehicleToRow(v: Vehicle): DbRow {
     deactivated_at: isoOrNull(v.deactivatedAt),
     deactivated_by: nullStr(v.deactivatedBy),
     deactivation_reason: nullStr(v.deactivationReason),
+    kir_required: Boolean(v.kirRequired),
+    kir_number: nullStr(v.kirNumber),
+    kir_last_test_date: dateOrNull(v.kirLastTestDate),
+    kir_expiry_date: dateOrNull(v.kirExpiryDate),
+    kir_cost: v.kirCost !== undefined ? Math.round(num(v.kirCost, 0)) : null,
+    kir_photo_path: kirPhotoPath,
+    kir_photo_name: nullStr(v.kirPhotoName),
     updated_at: new Date().toISOString(),
   };
 }
 
-function taxFromRow(r: DbRow): VehicleTaxRecord {
+function taxFromRow(
+  r: DbRow,
+  signedMap: Map<string, string>,
+  cachedKir?: KirCachedFields
+): VehicleTaxRecord {
+  const id = String(r.id);
+  const hasKirCol = Object.prototype.hasOwnProperty.call(r, 'kir_required');
+  const dbKirPhotoPath = optStr(r.kir_photo_path);
+  const effectiveKirPhotoPath = hasKirCol ? dbKirPhotoPath : cachedKir?.kirPhotoPath;
+  if (effectiveKirPhotoPath) {
+    mediaPathMemory.set(mediaKey('vehicle_tax_records', id, 'kirPhotoDataUrl'), effectiveKirPhotoPath);
+  }
+  const resolvedKirPhoto = effectiveKirPhotoPath
+    ? signedMap.get(effectiveKirPhotoPath) ?? effectiveKirPhotoPath
+    : hasKirCol
+      ? undefined
+      : cachedKir?.kirPhotoDataUrl;
+
   return {
-    id: String(r.id),
+    id,
     vehicleId: String(r.vehicle_id),
     unitCode: String(r.unit_code ?? ''),
     plateNumber: String(r.plate_number ?? ''),
@@ -219,10 +344,39 @@ function taxFromRow(r: DbRow): VehicleTaxRecord {
     notes: optStr(r.notes),
     createdBy: optStr(r.created_by),
     updatedAt: optStr(r.updated_at),
+    kirRequired: hasKirCol ? Boolean(r.kir_required) : cachedKir?.kirRequired,
+    kirNumber: hasKirCol ? optStr(r.kir_number) : cachedKir?.kirNumber,
+    kirLastTestDate: hasKirCol
+      ? optStr(r.kir_last_test_date)?.slice(0, 10)
+      : cachedKir?.kirLastTestDate,
+    kirExpiryDate: hasKirCol
+      ? optStr(r.kir_expiry_date)?.slice(0, 10)
+      : cachedKir?.kirExpiryDate,
+    kirCost: hasKirCol ? optNum(r.kir_cost) : cachedKir?.kirCost,
+    kirPhotoDataUrl: resolvedKirPhoto,
+    kirPhotoName: hasKirCol ? optStr(r.kir_photo_name) : cachedKir?.kirPhotoName,
   };
 }
 
-function taxToRow(t: VehicleTaxRecord): DbRow {
+async function taxToRow(t: VehicleTaxRecord): Promise<DbRow> {
+  const kirPhotoPath = await resolveOrUploadPhoto({
+    table: 'vehicle_tax_records',
+    folder: 'fleet-logs',
+    recordId: t.id,
+    field: 'kirPhotoDataUrl',
+    value: t.kirPhotoDataUrl,
+    fileName: t.kirPhotoName ?? `kir-${t.unitCode || t.id}.jpg`,
+  });
+  saveKirTaxEntry(t.id, {
+    kirRequired: t.kirRequired,
+    kirNumber: t.kirNumber,
+    kirLastTestDate: t.kirLastTestDate,
+    kirExpiryDate: t.kirExpiryDate,
+    kirCost: t.kirCost,
+    kirPhotoPath: kirPhotoPath ?? undefined,
+    kirPhotoDataUrl: !kirPhotoPath ? t.kirPhotoDataUrl : undefined,
+    kirPhotoName: t.kirPhotoName,
+  });
   return {
     id: t.id,
     vehicle_id: t.vehicleId,
@@ -237,7 +391,82 @@ function taxToRow(t: VehicleTaxRecord): DbRow {
     kitchen_location: t.kitchenLocation || '-',
     notes: nullStr(t.notes),
     created_by: nullStr(t.createdBy),
+    kir_required: Boolean(t.kirRequired),
+    kir_number: nullStr(t.kirNumber),
+    kir_last_test_date: dateOrNull(t.kirLastTestDate),
+    kir_expiry_date: dateOrNull(t.kirExpiryDate),
+    kir_cost: t.kirCost !== undefined ? Math.round(num(t.kirCost, 0)) : null,
+    kir_photo_path: kirPhotoPath,
+    kir_photo_name: nullStr(t.kirPhotoName),
     updated_at: t.updatedAt || new Date().toISOString(),
+  };
+}
+
+function fieldAuditFromRow(r: DbRow, signedMap: Map<string, string>): FieldAuditRecord {
+  const id = String(r.id);
+  const photoPath = optStr(r.photo_path);
+  if (photoPath) mediaPathMemory.set(mediaKey('field_audits', id, 'photoDataUrl'), photoPath);
+  const rawChecklist = (r.checklist ?? {}) as Partial<FieldAuditChecklist>;
+  const safeCond = (v: unknown): PhysicalConditionStatus =>
+    v === 'Perlu Perhatian' || v === 'Rusak' ? v : 'Baik';
+  return {
+    id,
+    auditCode: String(r.audit_code ?? id),
+    date: String(r.date ?? '').slice(0, 10),
+    vehicleId: String(r.vehicle_id),
+    unitCode: String(r.unit_code ?? ''),
+    plateNumber: String(r.plate_number ?? ''),
+    inspectorName: String(r.inspector_name ?? '-'),
+    odometerKm: num(r.odometer_km, 0),
+    checklist: {
+      body: safeCond(rawChecklist.body),
+      tires: safeCond(rawChecklist.tires),
+      brakes: safeCond(rawChecklist.brakes),
+      lights: safeCond(rawChecklist.lights),
+      interior: safeCond(rawChecklist.interior),
+      engine: safeCond(rawChecklist.engine),
+    },
+    overallCondition: safeCond(r.overall_condition),
+    spareKeyState: (String(r.spare_key_state ?? 'Ada') as SpareKeyState),
+    spareKeyLocation: String(r.spare_key_location ?? 'Brankas HRGA'),
+    findings: String(r.findings ?? ''),
+    photoDataUrl: photoPath ? signedMap.get(photoPath) : undefined,
+    photoName: optStr(r.photo_name),
+    createdBy: String(r.created_by ?? '-'),
+    createdAt: String(r.created_at ?? new Date().toISOString()),
+  };
+}
+
+async function fieldAuditToRow(a: FieldAuditRecord): Promise<{ row: DbRow; photoPath: string | null }> {
+  const photoPath = await resolveOrUploadPhoto({
+    table: 'field_audits',
+    folder: 'fleet-logs',
+    recordId: a.id,
+    field: 'photoDataUrl',
+    value: a.photoDataUrl,
+    fileName: a.photoName ?? `audit-${a.auditCode || a.id}.jpg`,
+  });
+  return {
+    photoPath,
+    row: {
+      id: a.id,
+      audit_code: a.auditCode,
+      date: a.date,
+      vehicle_id: a.vehicleId,
+      unit_code: a.unitCode,
+      plate_number: a.plateNumber,
+      inspector_name: a.inspectorName,
+      odometer_km: num(a.odometerKm, 0),
+      checklist: a.checklist,
+      overall_condition: a.overallCondition,
+      spare_key_state: a.spareKeyState,
+      spare_key_location: a.spareKeyLocation || 'Brankas HRGA',
+      findings: a.findings || '',
+      photo_path: photoPath,
+      photo_name: nullStr(a.photoName),
+      created_by: a.createdBy,
+      created_at: a.createdAt || new Date().toISOString(),
+    },
   };
 }
 
@@ -697,14 +926,35 @@ async function upsertRows(table: string, rows: DbRow[]): Promise<void> {
   if (rows.length === 0) return;
   const client = requireSupabase();
   const { error } = await client.from(table).upsert(rows, { onConflict: 'id' });
-  if (error) throw new Error(formatSupabaseError(error, `Gagal menyimpan ke tabel ${table}.`).message);
+  if (error) {
+    if (
+      (table === 'vehicles' || table === 'vehicle_tax_records') &&
+      isMissingKirColumnError(error)
+    ) {
+      const stripped = stripKirKeys(rows);
+      const { error: fallbackErr } = await client.from(table).upsert(stripped, { onConflict: 'id' });
+      if (fallbackErr) {
+        throw new Error(formatSupabaseError(fallbackErr, `Gagal menyimpan ke tabel ${table}.`).message);
+      }
+      return;
+    }
+    if (table === 'field_audits' && isMissingTableError(error)) {
+      return;
+    }
+    throw new Error(formatSupabaseError(error, `Gagal menyimpan ke tabel ${table}.`).message);
+  }
 }
 
 async function deleteRows(table: string, ids: string[]): Promise<void> {
   if (ids.length === 0) return;
   const client = requireSupabase();
   const { error } = await client.from(table).delete().in('id', ids);
-  if (error) throw new Error(formatSupabaseError(error, `Gagal menghapus dari tabel ${table}.`).message);
+  if (error) {
+    if (table === 'field_audits' && isMissingTableError(error)) {
+      return;
+    }
+    throw new Error(formatSupabaseError(error, `Gagal menghapus dari tabel ${table}.`).message);
+  }
 }
 
 async function safeSelect(table: string, orderBy?: string, ascending = true): Promise<DbRow[]> {
@@ -729,6 +979,26 @@ async function safeSelect(table: string, orderBy?: string, ascending = true): Pr
   return (data as DbRow[]) ?? [];
 }
 
+async function safeSelectOptional(
+  table: string,
+  orderBy?: string,
+  ascending = false
+): Promise<DbRow[] | null> {
+  const client = requireSupabase();
+  let query = client.from(table).select('*');
+  if (orderBy) {
+    query = query.order(orderBy, { ascending });
+  }
+  const { data, error } = await query;
+  if (error) {
+    if (isMissingTableError(error) || error.code === '42501') {
+      return null;
+    }
+    throw new Error(formatSupabaseError(error, `Gagal memuat tabel ${table}.`).message);
+  }
+  return (data as DbRow[]) ?? [];
+}
+
 /**
  * Supabase Cloud Adapter (single-tenant PostgreSQL + private Storage + Realtime).
  */
@@ -743,6 +1013,7 @@ export const supabaseAdapter = {
       fleetLogRows,
       loanRows,
       spareKeyRows,
+      fieldAuditRows,
       placementLocRows,
       mutationRows,
       buildingLocRows,
@@ -758,6 +1029,7 @@ export const supabaseAdapter = {
       safeSelect('fleet_logs', 'date', false),
       safeSelect('vehicle_loans', 'created_at', false),
       safeSelect('spare_key_logs', 'date', false),
+      safeSelectOptional('field_audits', 'date', false),
       safeSelect('placement_locations', 'name', true),
       safeSelect('placement_mutations', 'created_at', false),
       safeSelect('building_locations', 'name', true),
@@ -768,10 +1040,19 @@ export const supabaseAdapter = {
       safeSelect('system_audit_logs', 'timestamp', false),
     ]);
 
+    const kirCache = loadKirCache();
+    const cachedFieldAudits = fieldAuditRows === null ? loadFieldAuditsCache() : [];
+
     // Batch generate / refresh signed URLs for all private hrga-media paths in one round trip
     const sRow = settingsRows[0];
     const allMediaPaths: Array<string | undefined> = [];
     if (sRow) allMediaPaths.push(optStr(sRow.logo_path));
+    for (const r of vehicleRows) {
+      allMediaPaths.push(optStr(r.kir_photo_path) ?? kirCache.vehicles[String(r.id)]?.kirPhotoPath);
+    }
+    for (const r of taxRows) {
+      allMediaPaths.push(optStr(r.kir_photo_path) ?? kirCache.taxes[String(r.id)]?.kirPhotoPath);
+    }
     for (const r of fleetLogRows) allMediaPaths.push(optStr(r.photo_path));
     for (const r of loanRows) {
       allMediaPaths.push(optStr(r.out_photo_path));
@@ -780,6 +1061,11 @@ export const supabaseAdapter = {
     for (const r of ticketRows) {
       allMediaPaths.push(optStr(r.before_photo_path));
       allMediaPaths.push(optStr(r.after_photo_path));
+    }
+    if (fieldAuditRows) {
+      for (const r of fieldAuditRows) allMediaPaths.push(optStr(r.photo_path));
+    } else {
+      for (const a of cachedFieldAudits) allMediaPaths.push(a.photoPath);
     }
     const signedMap = await getSignedMediaUrls(allMediaPaths, forceRefreshMedia);
 
@@ -821,13 +1107,41 @@ export const supabaseAdapter = {
       activeAdapter: 'local',
     };
 
+    const hydratedFieldAudits: FieldAuditRecord[] = fieldAuditRows
+      ? fieldAuditRows.map((r) => fieldAuditFromRow(r, signedMap))
+      : cachedFieldAudits.map((a) => {
+          if (a.photoPath) {
+            mediaPathMemory.set(mediaKey('field_audits', a.id, 'photoDataUrl'), a.photoPath);
+          }
+          return {
+            id: a.id,
+            auditCode: a.auditCode,
+            date: a.date,
+            vehicleId: a.vehicleId,
+            unitCode: a.unitCode,
+            plateNumber: a.plateNumber,
+            inspectorName: a.inspectorName,
+            odometerKm: a.odometerKm,
+            checklist: a.checklist,
+            overallCondition: a.overallCondition,
+            spareKeyState: a.spareKeyState,
+            spareKeyLocation: a.spareKeyLocation,
+            findings: a.findings,
+            photoDataUrl: a.photoPath ? signedMap.get(a.photoPath) : a.photoDataUrl,
+            photoName: a.photoName,
+            createdBy: a.createdBy,
+            createdAt: a.createdAt,
+          };
+        });
+
     return {
       version: SEED_VERSION,
-      vehicles: vehicleRows.map(vehicleFromRow),
-      taxRecords: taxRows.map(taxFromRow),
+      vehicles: vehicleRows.map((r) => vehicleFromRow(r, signedMap, kirCache.vehicles[String(r.id)])),
+      taxRecords: taxRows.map((r) => taxFromRow(r, signedMap, kirCache.taxes[String(r.id)])),
       fleetLogs: fleetLogRows.map((r) => fleetLogFromRow(r, signedMap)),
       vehicleLoans: loanRows.map((r) => loanFromRow(r, signedMap)),
       spareKeyLogs: spareKeyRows.map(spareKeyFromRow),
+      fieldAudits: hydratedFieldAudits,
       placementLocations: placementLocRows.map(placementLocFromRow),
       placementMutations: mutationRows.map(mutationFromRow),
       locations: buildingLocRows.map(locationFromRow),
@@ -918,6 +1232,7 @@ export const supabaseAdapter = {
     const dFleetLogs = diffById(prev.fleetLogs, next.fleetLogs);
     const dLoans = diffById(prev.vehicleLoans, next.vehicleLoans);
     const dKeys = diffById(prev.spareKeyLogs, next.spareKeyLogs);
+    const dFieldAudits = diffById(prev.fieldAudits ?? [], next.fieldAudits ?? []);
     const dMutations = diffById(prev.placementMutations, next.placementMutations);
     const dTickets = diffById(prev.buildingTickets, next.buildingTickets);
     const dImpAudit = diffById(prev.importLogs, next.importLogs);
@@ -928,6 +1243,7 @@ export const supabaseAdapter = {
     await deleteRows('fleet_logs', dFleetLogs.deletedIds);
     await deleteRows('vehicle_loans', dLoans.deletedIds);
     await deleteRows('spare_key_logs', dKeys.deletedIds);
+    await deleteRows('field_audits', dFieldAudits.deletedIds);
     await deleteRows('placement_mutations', dMutations.deletedIds);
     await deleteRows('vehicle_tax_records', dTax.deletedIds);
     await deleteRows('building_tickets', dTickets.deletedIds);
@@ -936,12 +1252,22 @@ export const supabaseAdapter = {
     await deleteRows('building_locations', dBuildingLoc.deletedIds);
     await deleteRows('asset_categories', dCategories.deletedIds);
 
+    for (const id of dTax.deletedIds) deleteKirCacheEntry('taxes', id);
+    for (const id of dVehicles.deletedIds) deleteKirCacheEntry('vehicles', id);
+
     // 3. Upserts (parents before children)
     await upsertRows('placement_locations', dPlacementLoc.changed.map(placementLocToRow));
     await upsertRows('building_locations', dBuildingLoc.changed.map(locationToRow));
     await upsertRows('asset_categories', dCategories.changed.map(categoryToRow));
-    await upsertRows('vehicles', dVehicles.changed.map(vehicleToRow));
-    await upsertRows('vehicle_tax_records', dTax.changed.map(taxToRow));
+
+    if (dVehicles.changed.length > 0) {
+      const rows = await Promise.all(dVehicles.changed.map((v) => vehicleToRow(v)));
+      await upsertRows('vehicles', rows);
+    }
+    if (dTax.changed.length > 0) {
+      const rows = await Promise.all(dTax.changed.map((t) => taxToRow(t)));
+      await upsertRows('vehicle_tax_records', rows);
+    }
 
     if (dFleetLogs.changed.length > 0) {
       const rows = await Promise.all(dFleetLogs.changed.map((l) => fleetLogToRow(l, actorName)));
@@ -953,6 +1279,22 @@ export const supabaseAdapter = {
     }
     if (dKeys.changed.length > 0) {
       await upsertRows('spare_key_logs', dKeys.changed.map((k) => spareKeyToRow(k, actorName)));
+    }
+    if (dFieldAudits.changed.length > 0 || dFieldAudits.deletedIds.length > 0) {
+      const mapped = await Promise.all(dFieldAudits.changed.map((a) => fieldAuditToRow(a)));
+      const pathById = new Map(mapped.map((m) => [String(m.row.id), m.photoPath]));
+      const cacheEntries: CachedFieldAudit[] = (next.fieldAudits ?? []).map((a) => {
+        const uploadedPath = pathById.get(a.id) ?? mediaPathMemory.get(mediaKey('field_audits', a.id, 'photoDataUrl'));
+        return {
+          ...a,
+          photoPath: uploadedPath || undefined,
+          photoDataUrl: uploadedPath ? undefined : a.photoDataUrl,
+        };
+      });
+      saveFieldAuditsCache(cacheEntries);
+      if (mapped.length > 0) {
+        await upsertRows('field_audits', mapped.map((m) => m.row));
+      }
     }
     if (dMutations.changed.length > 0) {
       await upsertRows('placement_mutations', dMutations.changed.map(mutationToRow));

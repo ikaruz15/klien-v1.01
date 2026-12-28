@@ -129,6 +129,14 @@ export interface Vehicle {
   deactivatedAt?: string;
   deactivatedBy?: string;
   deactivationReason?: string;
+  /** Data Uji KIR */
+  kirRequired?: boolean;
+  kirNumber?: string;
+  kirLastTestDate?: string; // YYYY-MM-DD
+  kirExpiryDate?: string; // YYYY-MM-DD
+  kirCost?: number; // IDR integer
+  kirPhotoDataUrl?: string;
+  kirPhotoName?: string;
 }
 
 export interface VehicleTaxRecord {
@@ -146,6 +154,14 @@ export interface VehicleTaxRecord {
   notes?: string;
   createdBy?: string;
   updatedAt?: string;
+  /** Data Uji KIR */
+  kirRequired?: boolean;
+  kirNumber?: string;
+  kirLastTestDate?: string; // YYYY-MM-DD
+  kirExpiryDate?: string; // YYYY-MM-DD
+  kirCost?: number; // IDR integer
+  kirPhotoDataUrl?: string;
+  kirPhotoName?: string;
 }
 
 export interface FleetLog {
@@ -219,6 +235,37 @@ export interface SpareKeyAuditLog {
   checkedBy: string;
   notes: string;
   createdAt: string;
+}
+
+export type PhysicalConditionStatus = 'Baik' | 'Perlu Perhatian' | 'Rusak';
+
+export interface FieldAuditChecklist {
+  body: PhysicalConditionStatus;
+  tires: PhysicalConditionStatus;
+  brakes: PhysicalConditionStatus;
+  lights: PhysicalConditionStatus;
+  interior: PhysicalConditionStatus;
+  engine: PhysicalConditionStatus;
+}
+
+export interface FieldAuditRecord {
+  id: string;
+  auditCode: string;
+  date: string; // YYYY-MM-DD
+  vehicleId: string;
+  unitCode: string;
+  plateNumber: string;
+  inspectorName: string;
+  odometerKm: number;
+  checklist: FieldAuditChecklist;
+  overallCondition: PhysicalConditionStatus;
+  spareKeyState: SpareKeyState;
+  spareKeyLocation: string;
+  findings: string;
+  photoDataUrl?: string;
+  photoName?: string;
+  createdBy: string;
+  createdAt: string; // ISO
 }
 
 export interface BuildingLocation {
@@ -327,6 +374,7 @@ export interface HrgaDatabase {
   fleetLogs: FleetLog[];
   vehicleLoans: VehicleLoan[];
   spareKeyLogs: SpareKeyAuditLog[];
+  fieldAudits: FieldAuditRecord[];
   locations: BuildingLocation[];
   categories: AssetCategory[];
   buildingTickets: BuildingTicket[];
@@ -343,7 +391,7 @@ export interface DueAlertItem {
   vehicleId: string;
   plateNumber: string;
   brandModel: string;
-  alertType: 'STNK / Pajak Tahunan' | 'Ganti Plat 5 Tahunan';
+  alertType: 'STNK / Pajak Tahunan' | 'Ganti Plat 5 Tahunan' | 'Uji KIR';
   dueDate: string;
   daysLeft: number;
   severity: 'overdue' | 'warning' | 'upcoming';

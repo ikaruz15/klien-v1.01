@@ -1,0 +1,122 @@
+import type { FieldAuditRecord } from '../types/hrga';
+
+const FIELD_AUDITS_CACHE_KEY = 'hrga_ops_field_audits_cache_v1';
+const KIR_CACHE_KEY = 'hrga_ops_kir_cache_v1';
+
+export interface KirCachedFields {
+  kirRequired?: boolean;
+  kirNumber?: string;
+  kirLastTestDate?: string;
+  kirExpiryDate?: string;
+  kirCost?: number;
+  kirPhotoPath?: string;
+  kirPhotoDataUrl?: string;
+  kirPhotoName?: string;
+}
+
+interface KirCacheStore {
+  vehicles: Record<string, KirCachedFields>;
+  taxes: Record<string, KirCachedFields>;
+}
+
+export interface CachedFieldAudit extends FieldAuditRecord {
+  /** Storage path di bucket hrga-media jika foto sudah diunggah ke cloud */
+  photoPath?: string;
+}
+
+export function loadFieldAuditsCache(): CachedFieldAudit[] {
+  try {
+    const raw = window.localStorage.getItem(FIELD_AUDITS_CACHE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as CachedFieldAudit[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveFieldAuditsCache(records: CachedFieldAudit[]): void {
+  try {
+    window.localStorage.setItem(FIELD_AUDITS_CACHE_KEY, JSON.stringify(records));
+  } catch {
+    // Abaikan jika quota browser penuh
+  }
+}
+
+function readKirStore(): KirCacheStore {
+  try {
+    const raw = window.localStorage.getItem(KIR_CACHE_KEY);
+    if (!raw) return { vehicles: {}, taxes: {} };
+    const parsed = JSON.parse(raw) as Partial<KirCacheStore>;
+    return {
+      vehicles: parsed && typeof parsed.vehicles === 'object' && parsed.vehicles ? parsed.vehicles : {},
+      taxes: parsed && typeof parsed.taxes === 'object' && parsed.taxes ? parsed.taxes : {},
+    };
+  } catch {
+    return { vehicles: {}, taxes: {} };
+  }
+}
+
+function writeKirStore(store: KirCacheStore): void {
+  try {
+    window.localStorage.setItem(KIR_CACHE_KEY, JSON.stringify(store));
+  } catch {
+    // Abaikan jika quota browser penuh
+  }
+}
+
+export function loadKirCache(): KirCacheStore {
+  return readKirStore();
+}
+
+export function saveKirVehicleEntry(vehicleId: string, entry: KirCachedFields): void {
+  if (!vehicleId) return;
+  const store = readKirStore();
+  store.vehicles[vehicleId] = {
+    kirRequired: entry.kirRequired,
+    kirNumber: entry.kirNumber,
+    kirLastTestDate: entry.kirLastTestDate,
+    kirExpiryDate: entry.kirExpiryDate,
+    kirCost: entry.kirCost,
+    kirPhotoPath: entry.kirPhotoPath,
+    kirPhotoDataUrl: entry.kirPhotoPath ? undefined : entry.kirPhotoDataUrl,
+    kirPhotoName: entry.kirPhotoName,
+  };
+  writeKirStore(store);
+}
+
+export function saveKirTaxEntry(taxId: string, entry: KirCachedFields): void {
+  if (!taxId) return;
+  const store = readKirStore();
+  store.taxes[taxId] = {
+    kirRequired: entry.kirRequired,
+    kirNumber: entry.kirNumber,
+    kirLastTestDate: entry.kirLastTestDate,
+    kirExpiryDate: entry.kirExpiryDate,
+    kirCost: entry.kirCost,
+    kirPhotoPath: entry.kirPhotoPath,
+    kirPhotoDataUrl: entry.kirPhotoPath ? undefined : entry.kirPhotoDataUrl,
+    kirPhotoName: entry.kirPhotoName,
+  };
+  writeKirStore(store);
+}
+
+export function deleteKirCacheEntry(kind: 'vehicles' | 'taxes', id: string): void {
+  const store = readKirStore();
+  if (id in store[kind]) {
+    delete store[kind][id];
+    writeKirStore(store);
+  }
+}
+
+export function hasAnyKirData(entry: KirCachedFields): boolean {
+  return (
+    entry.kirRequired !== undefined ||
+    Boolean(entry.kirNumber) ||
+    Boolean(entry.kirLastTestDate) ||
+    Boolean(entry.kirExpiryDate) ||
+    (entry.kirCost !== undefined && entry.kirCost > 0) ||
+    Boolean(entry.kirPhotoPath) ||
+    Boolean(entry.kirPhotoDataUrl)
+  );
+}
