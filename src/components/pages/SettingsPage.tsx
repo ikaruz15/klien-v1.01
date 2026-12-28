@@ -5,7 +5,9 @@ import {
   Image as ImageIcon,
   Loader2,
   Lock,
+  Pencil,
   Plus,
+  Save,
   Trash2,
   Upload,
   X,
@@ -14,6 +16,8 @@ import { useHrga } from '../../context/HrgaContext';
 import { hrgaService } from '../../services/hrgaService';
 import { uploadMediaAttachment, MAX_MEDIA_BYTES } from '../../services/supabaseMediaService';
 import type {
+  AssetCategory,
+  BuildingLocation,
   SpareKeyState,
   Vehicle,
   VehicleAvailabilityStatus,
@@ -35,6 +39,8 @@ import { AvailabilityBadge } from '../ui/UnitBadges';
 import { ImportDataPanel } from '../settings/ImportDataPanel';
 import { UserManagementPanel } from '../settings/UserManagementPanel';
 import { DeveloperConsolePanel } from '../settings/DeveloperConsolePanel';
+import { VehicleEditModal } from '../fleet/VehicleEditModal';
+import { BuildingLocationEditModal } from '../building/BuildingLocationEditModal';
 
 type SettingsTab =
   | 'general'
@@ -74,12 +80,15 @@ export function SettingsPage() {
     isCloudMode,
     updateSettings,
     addVehicle,
+    updateVehicle,
     deactivateVehicle,
     reactivateVehicle,
     deleteVehicle,
     addLocation,
+    updateLocation,
     deleteLocation,
     addCategory,
+    updateCategory,
     deleteCategory,
     notify,
   } = useHrga();
@@ -171,6 +180,11 @@ export function SettingsPage() {
   } | null>(null);
 
   const [vehicleStatusFilter, setVehicleStatusFilter] = useState<VehicleStatusFilter>('all');
+  const [editingVehicle, setEditingVehicle] = useState<Vehicle | null>(null);
+  const [editingLocation, setEditingLocation] = useState<BuildingLocation | null>(null);
+  const [editingCategory, setEditingCategory] = useState<AssetCategory | null>(null);
+  const [editCatName, setEditCatName] = useState('');
+  const [editCatDesc, setEditCatDesc] = useState('');
   const [vehicleActionModal, setVehicleActionModal] = useState<{
     kind: 'deactivate' | 'reactivate' | 'delete';
     vehicle: Vehicle;
@@ -1025,6 +1039,14 @@ export function SettingsPage() {
 
                           {isAdmin ? (
                             <div className="flex flex-wrap items-center gap-2 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => setEditingVehicle(v)}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-slate-300 bg-white hover:bg-blue-50 hover:border-blue-300 hover:text-blue-800 text-xs font-medium text-slate-700 whitespace-nowrap cursor-pointer"
+                              >
+                                <Pencil className="w-3.5 h-3.5 shrink-0" />
+                                Edit
+                              </button>
                               {isInactive ? (
                                 <button
                                   type="button"
@@ -1116,7 +1138,11 @@ export function SettingsPage() {
                                     ? 'bg-red-50 text-red-700 border-red-200'
                                     : log.action === 'Nonaktifkan'
                                       ? 'bg-amber-50 text-amber-800 border-amber-200'
-                                      : 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                      : log.action === 'Edit Data' ||
+                                          log.action === 'Edit Pajak / KIR' ||
+                                          log.action === 'Edit Bangunan'
+                                        ? 'bg-blue-50 text-blue-800 border-blue-200'
+                                        : 'bg-emerald-50 text-emerald-800 border-emerald-200'
                                 }`}
                               >
                                 {log.action}
@@ -1191,28 +1217,65 @@ export function SettingsPage() {
                 className="px-5 py-4 flex items-start justify-between gap-3"
               >
                 <div className="min-w-0">
-                  <p className="text-sm font-semibold text-slate-900">{loc.name}</p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="text-sm font-semibold text-slate-900">{loc.name}</p>
+                    {loc.conditionStatus && (
+                      <span
+                        className={`inline-flex px-1.5 py-0.5 rounded border text-[10px] font-medium ${
+                          loc.conditionStatus === 'Baik'
+                            ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                            : loc.conditionStatus === 'Perlu Perhatian'
+                              ? 'bg-amber-50 text-amber-800 border-amber-200'
+                              : loc.conditionStatus === 'Perbaikan'
+                                ? 'bg-blue-50 text-blue-800 border-blue-200'
+                                : 'bg-slate-100 text-slate-600 border-slate-300'
+                        }`}
+                      >
+                        {loc.conditionStatus}
+                      </span>
+                    )}
+                  </div>
                   <p className="text-xs text-slate-500 mt-0.5">{loc.address}</p>
                   <p className="text-xs text-slate-600 mt-2">
                     <span className="font-medium text-slate-700">Area/Ruangan:</span>{' '}
                     {loc.areas.join(' · ')}
                   </p>
+                  {loc.notes && (
+                    <p className="text-xs text-slate-500 mt-1">Catatan: {loc.notes}</p>
+                  )}
+                  {loc.updatedBy && (
+                    <p className="text-[11px] text-slate-400 mt-1">
+                      Terakhir diubah oleh {loc.updatedBy}
+                    </p>
+                  )}
                 </div>
                 {isAdmin && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setDeleteMasterTarget({
-                        kind: 'location',
-                        id: loc.id,
-                        label: loc.name,
-                      })
-                    }
-                    className="p-2 text-slate-400 hover:text-red-700 hover:bg-red-50 rounded cursor-pointer shrink-0"
-                    aria-label={`Hapus ${loc.name}`}
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setEditingLocation(loc)}
+                      className="p-2 text-slate-500 hover:text-blue-800 hover:bg-blue-50 rounded cursor-pointer"
+                      aria-label={`Edit ${loc.name}`}
+                      title={`Edit ${loc.name}`}
+                    >
+                      <Pencil className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setDeleteMasterTarget({
+                          kind: 'location',
+                          id: loc.id,
+                          label: loc.name,
+                        })
+                      }
+                      className="p-2 text-slate-400 hover:text-red-700 hover:bg-red-50 rounded cursor-pointer"
+                      aria-label={`Hapus ${loc.name}`}
+                      title={`Hapus ${loc.name}`}
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
                 )}
               </div>
             ))}
@@ -1265,22 +1328,43 @@ export function SettingsPage() {
                 <div>
                   <p className="text-sm font-semibold text-slate-900">{cat.name}</p>
                   <p className="text-xs text-slate-500 mt-0.5">{cat.description}</p>
+                  {cat.updatedBy && (
+                    <p className="text-[11px] text-slate-400 mt-0.5">
+                      Terakhir diubah oleh {cat.updatedBy}
+                    </p>
+                  )}
                 </div>
                 {isAdmin && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setDeleteMasterTarget({
-                        kind: 'category',
-                        id: cat.id,
-                        label: cat.name,
-                      })
-                    }
-                    className="p-2 text-slate-400 hover:text-red-700 hover:bg-red-50 rounded cursor-pointer shrink-0"
-                    aria-label={`Hapus ${cat.name}`}
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingCategory(cat);
+                        setEditCatName(cat.name);
+                        setEditCatDesc(cat.description ?? '');
+                      }}
+                      className="p-2 text-slate-500 hover:text-blue-800 hover:bg-blue-50 rounded cursor-pointer"
+                      aria-label={`Edit ${cat.name}`}
+                      title={`Edit ${cat.name}`}
+                    >
+                      <Pencil className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setDeleteMasterTarget({
+                          kind: 'category',
+                          id: cat.id,
+                          label: cat.name,
+                        })
+                      }
+                      className="p-2 text-slate-400 hover:text-red-700 hover:bg-red-50 rounded cursor-pointer"
+                      aria-label={`Hapus ${cat.name}`}
+                      title={`Hapus ${cat.name}`}
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
                 )}
               </div>
             ))}
@@ -1451,6 +1535,97 @@ export function SettingsPage() {
                   : vehicleActionModal.kind === 'reactivate'
                     ? 'Aktifkan Kembali'
                     : 'Ya, Hapus Permanen'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {isAdmin && (
+        <VehicleEditModal
+          vehicle={editingVehicle}
+          onClose={() => setEditingVehicle(null)}
+          onSave={updateVehicle}
+        />
+      )}
+
+      {isAdmin && (
+        <BuildingLocationEditModal
+          location={editingLocation}
+          categories={db.categories}
+          onClose={() => setEditingLocation(null)}
+          onSave={updateLocation}
+        />
+      )}
+
+      {isAdmin && editingCategory && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/55 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setEditingCategory(null)}
+        >
+          <form
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={(e) => {
+              e.preventDefault();
+              const ok = updateCategory({
+                ...editingCategory,
+                name: editCatName.trim(),
+                description: editCatDesc.trim(),
+              });
+              if (ok) setEditingCategory(null);
+            }}
+            className="w-full max-w-md bg-white rounded-xl border border-slate-200 shadow-2xl overflow-hidden"
+          >
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50/70">
+              <h3 className="text-sm font-bold text-slate-900">Edit Kategori Fasilitas</h3>
+              <button
+                type="button"
+                onClick={() => setEditingCategory(null)}
+                className="p-1 text-slate-500 hover:text-slate-900 cursor-pointer"
+                aria-label="Tutup modal edit kategori"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Nama Kategori <span className="text-red-600">*</span>
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={editCatName}
+                  onChange={(e) => setEditCatName(e.target.value)}
+                  className="w-full h-10 px-3 rounded-md border border-slate-300 bg-white text-sm focus:outline-none focus:ring-2 focus:ring-blue-800/20 focus:border-blue-800"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Keterangan</label>
+                <textarea
+                  rows={2}
+                  value={editCatDesc}
+                  onChange={(e) => setEditCatDesc(e.target.value)}
+                  className="w-full px-3 py-2 rounded-md border border-slate-300 bg-white text-sm focus:outline-none focus:ring-2 focus:ring-blue-800/20 focus:border-blue-800 resize-y"
+                />
+              </div>
+            </div>
+            <div className="px-5 py-3 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setEditingCategory(null)}
+                className="h-9 px-3.5 rounded-md border border-slate-300 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                className="h-9 px-4 rounded-md bg-blue-800 hover:bg-blue-900 text-xs font-semibold text-white inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Save className="w-3.5 h-3.5" />
+                Simpan Perubahan
               </button>
             </div>
           </form>

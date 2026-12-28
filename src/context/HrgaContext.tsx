@@ -126,7 +126,7 @@ interface HrgaContextValue {
   dismissToast: (id: string) => void;
   // Fleet mutations
   addVehicle: (vehicle: Omit<Vehicle, 'id' | 'unitCode'> & { unitCode?: string }) => void;
-  updateVehicle: (vehicle: Vehicle) => void;
+  updateVehicle: (vehicle: Vehicle) => boolean;
   updateVehicleAvailability: (vehicleId: string, status: VehicleAvailabilityStatus) => void;
   deactivateVehicle: (id: string, reason: string) => boolean;
   reactivateVehicle: (id: string, reason: string) => boolean;
@@ -187,10 +187,10 @@ interface HrgaContextValue {
   deleteFieldAudit: (id: string) => boolean;
   // Building mutations
   addLocation: (loc: Omit<BuildingLocation, 'id'>) => void;
-  updateLocation: (loc: BuildingLocation) => void;
+  updateLocation: (loc: BuildingLocation) => boolean;
   deleteLocation: (id: string) => void;
   addCategory: (cat: Omit<AssetCategory, 'id'>) => void;
-  updateCategory: (cat: AssetCategory) => void;
+  updateCategory: (cat: AssetCategory) => boolean;
   deleteCategory: (id: string) => void;
   addBuildingTicket: (
     ticket: Omit<BuildingTicket, 'id' | 'ticketCode' | 'createdAt' | 'updatedAt' | 'reportedBy'>
@@ -687,55 +687,114 @@ export function HrgaProvider({ children }: { children: ReactNode }) {
   );
 
   const updateVehicle = useCallback(
-    (vehicle: Vehicle) => {
+    (vehicle: Vehicle): boolean => {
+      if (!isAdminOrDev(role)) {
+        notify('warning', 'Akses terbatas', 'Hanya Admin HRGA atau Developer yang dapat mengubah master armada.');
+        return false;
+      }
+      const prevVehicle = db.vehicles.find((v) => v.id === vehicle.id);
+      if (!prevVehicle) {
+        notify('error', 'Unit tidak ditemukan', 'Data kendaraan yang akan diubah tidak tersedia.');
+        return false;
+      }
       const normalizedPlate = vehicle.plateNumber.trim().toUpperCase();
-      const normalizedCode = vehicle.unitCode.trim().toUpperCase();
+      if (!normalizedPlate) {
+        notify('warning', 'Validasi gagal', 'Nopol aktif wajib diisi.');
+        return false;
+      }
+      // ID Unit dikunci (read-only) agar seluruh relasi Control Card, servis, audit, dan pajak tetap aman
+      const lockedCode = prevVehicle.unitCode;
       const normalizedOldPlate = vehicle.oldPlateNumber?.trim().toUpperCase() || undefined;
+      const now = new Date().toISOString();
       const updatedVeh: Vehicle = {
         ...vehicle,
-        unitCode: normalizedCode,
+        id: prevVehicle.id,
+        unitCode: lockedCode,
         plateNumber: normalizedPlate,
         oldPlateNumber: normalizedOldPlate,
+        updatedBy: actorName,
+        updatedAt: now,
       };
-      if (
-        persist((prev) => ({
-          ...prev,
-          vehicles: prev.vehicles.map((v) => (v.id === updatedVeh.id ? updatedVeh : v)),
-          taxRecords: (prev.taxRecords ?? []).map((t) =>
-            t.vehicleId === updatedVeh.id
-              ? {
-                  ...t,
-                  unitCode: normalizedCode,
-                  plateNumber: normalizedPlate,
-                  oldPlateNumber: normalizedOldPlate ?? t.oldPlateNumber,
-                  kitchenLocation: updatedVeh.assignedUnit || t.kitchenLocation,
-                }
-              : t
-          ),
-          fleetLogs: prev.fleetLogs.map((l) =>
-            l.vehicleId === updatedVeh.id
-              ? {
-                  ...l,
-                  unitCode: normalizedCode,
-                  plateNumber: normalizedPlate,
-                }
-              : l
-          ),
-          placementMutations: (prev.placementMutations ?? []).map((m) =>
-            m.vehicleId === updatedVeh.id
-              ? {
-                  ...m,
-                  unitCode: normalizedCode,
-                  plateNumber: normalizedPlate,
-                }
-              : m
-          ),
-        }))
-      ) {
-        notify('success', 'Data kendaraan diperbarui', `${normalizedCode} · ${normalizedPlate}`);
+
+      const changedFields: string[] = [];
+      if (prevVehicle.plateNumber !== updatedVeh.plateNumber) changedFields.push(`Nopol: ${prevVehicle.plateNumber} -> ${updatedVeh.plateNumber}`);
+      if (prevVehicle.brandModel !== updatedVeh.brandModel) changedFields.push(`Merk/Jenis: ${updatedVeh.brandModel}`);
+      if (prevVehicle.type !== updatedVeh.type) changedFields.push(`Kategori: ${updatedVeh.type}`);
+      if (prevVehicle.assignedUnit !== updatedVeh.assignedUnit) changedFields.push(`Lokasi: ${updatedVeh.assignedUnit}`);
+      if (prevVehicle.availabilityStatus !== updatedVeh.availabilityStatus) changedFields.push(`Status: ${updatedVeh.availabilityStatus}`);
+      if (prevVehicle.stnkDueDate !== updatedVeh.stnkDueDate) changedFields.push(`STNK Thn: ${updatedVeh.stnkDueDate}`);
+      if (prevVehicle.plate5YearDueDate !== updatedVeh.plate5YearDueDate) changedFields.push(`STNK 5 Thn: ${updatedVeh.plate5YearDueDate}`);
+      if (prevVehicle.spareKeyState !== updatedVeh.spareKeyState || prevVehicle.spareKeyLocation !== updatedVeh.spareKeyLocation) {
+        changedFields.push(`Kunci: ${updatedVeh.spareKeyState} (${updatedVeh.spareKeyLocation})`);
       }
+      if (prevVehicle.kirRequired !== updatedVeh.kirRequired || prevVehicle.kirExpiryDate !== updatedVeh.kirExpiryDate || prevVehicle.kirNumber !== updatedVeh.kirNumber) {
+        changedFields.push(
+          updatedVeh.kirRequired
+            ? `KIR: Aktif s.d. ${updatedVeh.kirExpiryDate || '-'}`
+            : 'KIR: Tidak wajib'
+        );
+      }
+      const summary = changedFields.length > 0 ? changedFields.slice(0, 4).join('; ') : 'Pembaruan detail master unit';
+      const auditEntry: VehicleAuditLog = {
+        id: generateId('VAUD'),
+        vehicleId: updatedVeh.id,
+        plateNumber: updatedVeh.plateNumber,
+        brandModel: updatedVeh.brandModel,
+        action: 'Edit Data',
+        reason: summary,
+        performedBy: actorName,
+        timestamp: now,
+      };
+
+      const ok = persist((prev) => ({
+        ...prev,
+        vehicles: prev.vehicles.map((v) => (v.id === updatedVeh.id ? updatedVeh : v)),
+        taxRecords: (prev.taxRecords ?? []).map((t) =>
+          t.vehicleId === updatedVeh.id
+            ? {
+                ...t,
+                unitCode: lockedCode,
+                plateNumber: normalizedPlate,
+                oldPlateNumber: normalizedOldPlate ?? t.oldPlateNumber,
+                kitchenLocation: updatedVeh.assignedUnit || t.kitchenLocation,
+              }
+            : t
+        ),
+        fleetLogs: prev.fleetLogs.map((l) =>
+          l.vehicleId === updatedVeh.id
+            ? {
+                ...l,
+                unitCode: lockedCode,
+                plateNumber: normalizedPlate,
+              }
+            : l
+        ),
+        placementMutations: (prev.placementMutations ?? []).map((m) =>
+          m.vehicleId === updatedVeh.id
+            ? {
+                ...m,
+                unitCode: lockedCode,
+                plateNumber: normalizedPlate,
+              }
+            : m
+        ),
+        fieldAudits: (prev.fieldAudits ?? []).map((a) =>
+          a.vehicleId === updatedVeh.id
+            ? {
+                ...a,
+                unitCode: lockedCode,
+                plateNumber: normalizedPlate,
+              }
+            : a
+        ),
+        vehicleAuditLogs: [auditEntry, ...(prev.vehicleAuditLogs ?? [])],
+      }));
+      if (ok) {
+        notify('success', 'Data kendaraan diperbarui', `${lockedCode} · ${normalizedPlate}`);
+      }
+      return ok;
     },
-    [notify, persist]
+    [actorName, db.vehicles, notify, persist, role]
   );
 
   const updateVehicleAvailability = useCallback(
@@ -976,17 +1035,42 @@ export function HrgaProvider({ children }: { children: ReactNode }) {
   const updateTaxRecord = useCallback(
     (record: VehicleTaxRecord): boolean => {
       if (!isAdminOrDev(role)) {
-        notify('warning', 'Akses terbatas', 'Hanya Admin HRGA yang dapat mengubah jadwal pajak & legal.');
+        notify('warning', 'Akses terbatas', 'Hanya Admin HRGA atau Developer yang dapat mengubah jadwal pajak & legal.');
         return false;
       }
+      const prevTax = (db.taxRecords ?? []).find((t) => t.id === record.id);
+      const veh = db.vehicles.find((v) => v.id === record.vehicleId);
       const now = new Date().toISOString();
       const updated: VehicleTaxRecord = {
         ...record,
-        unitCode: record.unitCode.trim().toUpperCase(),
+        unitCode: (veh?.unitCode || record.unitCode).trim().toUpperCase(),
         plateNumber: record.plateNumber.trim().toUpperCase(),
         oldPlateNumber: record.oldPlateNumber?.trim().toUpperCase() || undefined,
+        updatedBy: actorName,
         updatedAt: now,
       };
+      const changes: string[] = [];
+      if (prevTax?.annualTaxDueDate !== updated.annualTaxDueDate) changes.push(`Pajak Thn: ${updated.annualTaxDueDate}`);
+      if (prevTax?.stnk5YearExpiry !== updated.stnk5YearExpiry) changes.push(`STNK 5 Thn: ${updated.stnk5YearExpiry}`);
+      if (prevTax?.taxBudgetAmount !== updated.taxBudgetAmount) changes.push(`Budget: Rp ${updated.taxBudgetAmount.toLocaleString('id-ID')}`);
+      if (
+        prevTax?.kirRequired !== updated.kirRequired ||
+        prevTax?.kirExpiryDate !== updated.kirExpiryDate ||
+        prevTax?.kirNumber !== updated.kirNumber
+      ) {
+        changes.push(updated.kirRequired ? `KIR s.d. ${updated.kirExpiryDate || '-'}` : 'KIR: Tidak wajib');
+      }
+      const auditEntry: VehicleAuditLog = {
+        id: generateId('VAUD'),
+        vehicleId: updated.vehicleId,
+        plateNumber: updated.plateNumber,
+        brandModel: veh?.brandModel ?? updated.unitCode,
+        action: 'Edit Pajak / KIR',
+        reason: changes.length > 0 ? changes.join('; ') : `Perubahan jadwal pajak/KIR (${updated.budgetYear})`,
+        performedBy: actorName,
+        timestamp: now,
+      };
+
       const ok = persist((prev) => {
         const nextTax = (prev.taxRecords ?? []).map((t) => (t.id === updated.id ? updated : t));
         const unitTaxes = nextTax
@@ -998,11 +1082,11 @@ export function HrgaProvider({ children }: { children: ReactNode }) {
           ...prev,
           taxRecords: nextTax,
           vehicles: prev.vehicles.map((v) =>
-            v.id === updated.vehicleId && latestTax
+            v.id === updated.vehicleId
               ? {
                   ...v,
-                  stnkDueDate: latestTax.annualTaxDueDate || v.stnkDueDate,
-                  plate5YearDueDate: latestTax.stnk5YearExpiry || v.plate5YearDueDate,
+                  stnkDueDate: latestTax?.annualTaxDueDate || v.stnkDueDate,
+                  plate5YearDueDate: latestTax?.stnk5YearExpiry || v.plate5YearDueDate,
                   ...(hasKirUpdate
                     ? {
                         kirRequired: updated.kirRequired,
@@ -1012,19 +1096,22 @@ export function HrgaProvider({ children }: { children: ReactNode }) {
                         kirCost: updated.kirRequired ? updated.kirCost : undefined,
                         kirPhotoDataUrl: updated.kirRequired ? updated.kirPhotoDataUrl : undefined,
                         kirPhotoName: updated.kirRequired ? updated.kirPhotoName : undefined,
+                        updatedBy: actorName,
+                        updatedAt: now,
                       }
                     : {}),
                 }
               : v
           ),
+          vehicleAuditLogs: [auditEntry, ...(prev.vehicleAuditLogs ?? [])],
         };
       });
       if (ok) {
-        notify('success', 'Jadwal pajak & legal diperbarui', `${updated.unitCode} · ${updated.plateNumber}`);
+        notify('success', 'Jadwal pajak & Uji KIR diperbarui', `${updated.unitCode} · ${updated.plateNumber}`);
       }
       return ok;
     },
-    [notify, persist, role]
+    [actorName, db.taxRecords, db.vehicles, notify, persist, role]
   );
 
   const deleteTaxRecord = useCallback(
@@ -1954,17 +2041,48 @@ export function HrgaProvider({ children }: { children: ReactNode }) {
   );
 
   const updateLocation = useCallback(
-    (loc: BuildingLocation) => {
-      if (
-        persist((prev) => ({
-          ...prev,
-          locations: prev.locations.map((l) => (l.id === loc.id ? loc : l)),
-        }))
-      ) {
-        notify('success', 'Lokasi gedung diperbarui', loc.name);
+    (loc: BuildingLocation): boolean => {
+      if (!isAdminOrDev(role)) {
+        notify('warning', 'Akses terbatas', 'Hanya Admin HRGA atau Developer yang dapat mengubah master bangunan.');
+        return false;
       }
+      const trimmedName = loc.name.trim();
+      if (!trimmedName) {
+        notify('warning', 'Validasi gagal', 'Nama gedung / lokasi wajib diisi.');
+        return false;
+      }
+      const now = new Date().toISOString();
+      const updated: BuildingLocation = {
+        ...loc,
+        name: trimmedName,
+        address: loc.address.trim(),
+        areas: loc.areas.map((a) => a.trim()).filter(Boolean),
+        notes: loc.notes?.trim() || undefined,
+        conditionStatus: loc.conditionStatus ?? 'Baik',
+        updatedBy: actorName,
+        updatedAt: now,
+      };
+      const auditEntry: VehicleAuditLog = {
+        id: generateId('VAUD'),
+        vehicleId: updated.id,
+        plateNumber: 'GDG',
+        brandModel: updated.name,
+        action: 'Edit Bangunan',
+        reason: `Status: ${updated.conditionStatus}; Area: ${updated.areas.length} ruangan`,
+        performedBy: actorName,
+        timestamp: now,
+      };
+      const ok = persist((prev) => ({
+        ...prev,
+        locations: prev.locations.map((l) => (l.id === updated.id ? updated : l)),
+        vehicleAuditLogs: [auditEntry, ...(prev.vehicleAuditLogs ?? [])],
+      }));
+      if (ok) {
+        notify('success', 'Master bangunan diperbarui', updated.name);
+      }
+      return ok;
     },
-    [notify, persist]
+    [actorName, notify, persist, role]
   );
 
   const deleteLocation = useCallback(
@@ -1991,17 +2109,34 @@ export function HrgaProvider({ children }: { children: ReactNode }) {
   );
 
   const updateCategory = useCallback(
-    (cat: AssetCategory) => {
-      if (
-        persist((prev) => ({
-          ...prev,
-          categories: prev.categories.map((c) => (c.id === cat.id ? cat : c)),
-        }))
-      ) {
-        notify('success', 'Kategori diperbarui', cat.name);
+    (cat: AssetCategory): boolean => {
+      if (!isAdminOrDev(role)) {
+        notify('warning', 'Akses terbatas', 'Hanya Admin HRGA atau Developer yang dapat mengubah kategori fasilitas.');
+        return false;
       }
+      const trimmedName = cat.name.trim();
+      if (!trimmedName) {
+        notify('warning', 'Validasi gagal', 'Nama kategori wajib diisi.');
+        return false;
+      }
+      const now = new Date().toISOString();
+      const updated: AssetCategory = {
+        ...cat,
+        name: trimmedName,
+        description: cat.description.trim(),
+        updatedBy: actorName,
+        updatedAt: now,
+      };
+      const ok = persist((prev) => ({
+        ...prev,
+        categories: prev.categories.map((c) => (c.id === updated.id ? updated : c)),
+      }));
+      if (ok) {
+        notify('success', 'Kategori fasilitas diperbarui', updated.name);
+      }
+      return ok;
     },
-    [notify, persist]
+    [actorName, notify, persist, role]
   );
 
   const deleteCategory = useCallback(

@@ -9,6 +9,7 @@ import {
   Image as ImageIcon,
   KeyRound,
   Lock,
+  Pencil,
   Plus,
   Search,
   Trash2,
@@ -19,6 +20,7 @@ import type {
   FleetRecordType,
   ServiceDocumentStatus,
   TicketStatus,
+  Vehicle,
   VehicleAvailabilityStatus,
 } from '../../types/hrga';
 import {
@@ -43,6 +45,7 @@ import { TaxLegalPanel } from '../fleet/TaxLegalPanel';
 import { ServiceHistoryPpPanel } from '../fleet/ServiceHistoryPpPanel';
 import { PlacementPanel } from '../fleet/PlacementPanel';
 import { FieldAuditPanel } from '../fleet/FieldAuditPanel';
+import { VehicleEditModal } from '../fleet/VehicleEditModal';
 import {
   loadPersistedUiState,
   savePersistedUiState,
@@ -83,10 +86,14 @@ export function FleetPage() {
     clearFleetNavTarget,
     addFleetLog,
     updateFleetLogStatus,
+    updateVehicle,
     updateVehicleAvailability,
     deleteFleetLog,
     notify,
   } = useHrga();
+
+  const canEditMaster = isAdminOrDev(role);
+  const [editingVehicle, setEditingVehicle] = useState<Vehicle | null>(null);
 
   const persisted = useMemo(() => loadPersistedUiState(), []);
 
@@ -580,6 +587,21 @@ export function FleetPage() {
                           Kunci: <strong className="font-medium text-slate-700">{v.spareKeyState}</strong>
                         </span>
                         <div className="flex items-center gap-1.5 flex-wrap">
+                          {canEditMaster && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setEditingVehicle(v);
+                              }}
+                              title={`Edit master unit ${v.unitCode}`}
+                              aria-label={`Edit master unit ${v.unitCode}`}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-300 bg-white hover:bg-amber-50 hover:border-amber-300 text-[11px] font-medium text-slate-800 whitespace-nowrap cursor-pointer"
+                            >
+                              <Pencil className="w-3 h-3" />
+                              Edit
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={(e) => {
@@ -649,6 +671,16 @@ export function FleetPage() {
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      {canEditMaster && (
+                        <button
+                          type="button"
+                          onClick={() => setEditingVehicle(selectedVehicle)}
+                          className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-md border border-amber-300 bg-amber-50 hover:bg-amber-100/70 text-xs font-medium text-amber-900 whitespace-nowrap cursor-pointer"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                          Edit Unit
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => {
@@ -1392,6 +1424,14 @@ export function FleetPage() {
           mode={controlCardMode}
           onModeChange={(nextMode) => setControlCardMode(nextMode)}
           onClose={() => setControlCardVehicleId(null)}
+        />
+      )}
+
+      {canEditMaster && (
+        <VehicleEditModal
+          vehicle={editingVehicle}
+          onClose={() => setEditingVehicle(null)}
+          onSave={updateVehicle}
         />
       )}
     </>

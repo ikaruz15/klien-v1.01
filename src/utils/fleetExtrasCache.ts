@@ -120,3 +120,86 @@ export function hasAnyKirData(entry: KirCachedFields): boolean {
     Boolean(entry.kirPhotoDataUrl)
   );
 }
+
+const MASTER_EXTRAS_CACHE_KEY = 'hrga_ops_master_extras_cache_v1';
+
+export interface BuildingLocationCachedExtras {
+  categoryId?: string;
+  conditionStatus?: 'Baik' | 'Perlu Perhatian' | 'Perbaikan' | 'Nonaktif';
+  notes?: string;
+  updatedBy?: string;
+  updatedAt?: string;
+}
+
+export interface AuditMetaCached {
+  updatedBy?: string;
+  updatedAt?: string;
+}
+
+interface MasterExtrasCacheStore {
+  locations: Record<string, BuildingLocationCachedExtras>;
+  categories: Record<string, AuditMetaCached>;
+  vehicles: Record<string, AuditMetaCached>;
+  taxes: Record<string, AuditMetaCached>;
+}
+
+function readMasterExtrasStore(): MasterExtrasCacheStore {
+  try {
+    const raw = window.localStorage.getItem(MASTER_EXTRAS_CACHE_KEY);
+    if (!raw) return { locations: {}, categories: {}, vehicles: {}, taxes: {} };
+    const parsed = JSON.parse(raw) as Partial<MasterExtrasCacheStore>;
+    return {
+      locations: parsed && typeof parsed.locations === 'object' && parsed.locations ? parsed.locations : {},
+      categories: parsed && typeof parsed.categories === 'object' && parsed.categories ? parsed.categories : {},
+      vehicles: parsed && typeof parsed.vehicles === 'object' && parsed.vehicles ? parsed.vehicles : {},
+      taxes: parsed && typeof parsed.taxes === 'object' && parsed.taxes ? parsed.taxes : {},
+    };
+  } catch {
+    return { locations: {}, categories: {}, vehicles: {}, taxes: {} };
+  }
+}
+
+function writeMasterExtrasStore(store: MasterExtrasCacheStore): void {
+  try {
+    window.localStorage.setItem(MASTER_EXTRAS_CACHE_KEY, JSON.stringify(store));
+  } catch {
+    // Abaikan jika quota browser penuh
+  }
+}
+
+export function loadMasterExtrasCache(): MasterExtrasCacheStore {
+  return readMasterExtrasStore();
+}
+
+export function saveBuildingLocationExtras(id: string, entry: BuildingLocationCachedExtras): void {
+  if (!id) return;
+  const store = readMasterExtrasStore();
+  store.locations[id] = { ...entry };
+  writeMasterExtrasStore(store);
+}
+
+export function saveAuditMetaCache(
+  kind: 'categories' | 'vehicles' | 'taxes',
+  id: string,
+  meta: AuditMetaCached
+): void {
+  if (!id || (!meta.updatedBy && !meta.updatedAt)) return;
+  const store = readMasterExtrasStore();
+  store[kind][id] = {
+    updatedBy: meta.updatedBy ?? store[kind][id]?.updatedBy,
+    updatedAt: meta.updatedAt ?? store[kind][id]?.updatedAt,
+  };
+  writeMasterExtrasStore(store);
+}
+
+export function deleteMasterExtrasEntry(
+  kind: 'locations' | 'categories' | 'vehicles' | 'taxes',
+  id: string
+): void {
+  const store = readMasterExtrasStore();
+  if (id in store[kind]) {
+    delete store[kind][id];
+    writeMasterExtrasStore(store);
+  }
+}
+

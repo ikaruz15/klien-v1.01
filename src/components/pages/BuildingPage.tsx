@@ -4,14 +4,16 @@ import {
   Edit3,
   Image as ImageIcon,
   Lock,
+  Pencil,
   Search,
   Trash2,
   X,
 } from 'lucide-react';
 import { useHrga } from '../../context/HrgaContext';
-import type { BuildingTicket, TicketStatus } from '../../types/hrga';
+import type { BuildingLocation, BuildingTicket, TicketStatus } from '../../types/hrga';
 import {
   formatDateId,
+  formatDateTimeId,
   formatRupiah,
   getTodayIsoDate,
   isRecordLocked,
@@ -21,6 +23,7 @@ import { ImageUploadField } from '../ui/ImageUploadField';
 import { SearchableSelect } from '../ui/SearchableSelect';
 import { StatusBadge } from '../ui/StatusBadge';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
+import { BuildingLocationEditModal } from '../building/BuildingLocationEditModal';
 import { loadPersistedUiState, savePersistedUiState, useFormDraft } from '../../utils/sessionState';
 import { isAdminOrDev } from '../../utils/permissions';
 
@@ -43,12 +46,15 @@ export function BuildingPage() {
     updateBuildingTicket,
     updateBuildingTicketStatus,
     deleteBuildingTicket,
+    updateLocation,
     notify,
   } = useHrga();
 
+  const canEditMaster = isAdminOrDev(role);
   const persisted = useMemo(() => loadPersistedUiState(), []);
 
-  const [tab, setTab] = useState<'tickets' | 'form'>(persisted.buildingTab);
+  const [tab, setTab] = useState<'tickets' | 'form' | 'locations'>(persisted.buildingTab);
+  const [editingLocation, setEditingLocation] = useState<BuildingLocation | null>(null);
   const [statusFilter, setStatusFilter] = useState<'Semua' | TicketStatus>(
     persisted.buildingStatusFilter
   );
@@ -343,6 +349,19 @@ export function BuildingPage() {
             }`}
           >
             {editingTicketId ? 'Edit Tiket' : 'Lapor Kerusakan'}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setTab('locations');
+            }}
+            className={`px-3.5 py-1.5 rounded text-xs sm:text-sm font-medium whitespace-nowrap cursor-pointer transition-colors ${
+              tab === 'locations'
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            Master Bangunan ({db.locations.length})
           </button>
         </div>
 
@@ -826,6 +845,175 @@ export function BuildingPage() {
             </button>
           </div>
         </form>
+      )}
+
+      {tab === 'locations' && (
+        <section className="bg-white border border-slate-200 rounded-md overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900">
+                Master Bangunan & Fasilitas
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                {canEditMaster
+                  ? 'Admin HRGA & Developer dapat mengedit nama gedung, alamat, area/ruangan, kategori default, status kondisi, dan catatan.'
+                  : 'Tampilan baca-saja untuk Staf Lapangan.'}
+              </p>
+            </div>
+            <span className="text-xs font-mono tabular-nums text-slate-500">
+              {db.locations.length} lokasi
+            </span>
+          </div>
+
+          {db.locations.length === 0 ? (
+            <div className="p-10 text-center text-sm text-slate-500">
+              Belum ada data master bangunan. Tambahkan dari menu Pengaturan → Master Lokasi.
+            </div>
+          ) : (
+            <>
+              <div className="hidden md:block overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="bg-slate-50 border-b border-slate-200 text-[11px] uppercase tracking-wider text-slate-500">
+                      <th className="py-2.5 px-4 font-semibold">Nama Lokasi / Gedung</th>
+                      <th className="py-2.5 px-4 font-semibold">Area / Ruangan</th>
+                      <th className="py-2.5 px-4 font-semibold">Kategori Default</th>
+                      <th className="py-2.5 px-4 font-semibold">Kondisi</th>
+                      <th className="py-2.5 px-4 font-semibold">Catatan & Audit</th>
+                      <th className="py-2.5 px-4 font-semibold text-right">Aksi</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200 text-xs">
+                    {db.locations.map((loc) => {
+                      const catName = loc.categoryId
+                        ? categoryMap.get(loc.categoryId)?.name ?? '-'
+                        : '-';
+                      const cond = loc.conditionStatus ?? 'Baik';
+                      const condCls =
+                        cond === 'Baik'
+                          ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                          : cond === 'Perlu Perhatian'
+                            ? 'bg-amber-50 text-amber-800 border-amber-200'
+                            : cond === 'Perbaikan'
+                              ? 'bg-blue-50 text-blue-800 border-blue-200'
+                              : 'bg-slate-100 text-slate-600 border-slate-300';
+                      return (
+                        <tr key={loc.id} className="hover:bg-slate-50/70">
+                          <td className="py-3 px-4 align-top">
+                            <p className="font-semibold text-slate-900">{loc.name}</p>
+                            <p className="text-slate-500 mt-0.5 max-w-xs">{loc.address || '-'}</p>
+                          </td>
+                          <td className="py-3 px-4 align-top text-slate-700 max-w-xs">
+                            {loc.areas.length > 0 ? loc.areas.join(', ') : '-'}
+                          </td>
+                          <td className="py-3 px-4 align-top text-slate-700 whitespace-nowrap">
+                            {catName}
+                          </td>
+                          <td className="py-3 px-4 align-top whitespace-nowrap">
+                            <span className={`inline-flex px-2 py-0.5 rounded border text-[11px] font-medium ${condCls}`}>
+                              {cond}
+                            </span>
+                          </td>
+                          <td className="py-3 px-4 align-top text-slate-600 max-w-xs">
+                            <p>{loc.notes || '-'}</p>
+                            {(loc.updatedBy || loc.updatedAt) && (
+                              <p className="text-[10px] text-slate-400 mt-1">
+                                Diubah{loc.updatedBy ? ` oleh ${loc.updatedBy}` : ''}
+                                {loc.updatedAt ? ` · ${formatDateTimeId(loc.updatedAt)}` : ''}
+                              </p>
+                            )}
+                          </td>
+                          <td className="py-3 px-4 align-top text-right whitespace-nowrap">
+                            {canEditMaster ? (
+                              <button
+                                type="button"
+                                onClick={() => setEditingLocation(loc)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded border border-slate-300 bg-white hover:bg-blue-50 hover:border-blue-300 hover:text-blue-800 text-xs font-medium text-slate-700 cursor-pointer"
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                                Edit
+                              </button>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 text-[11px] text-slate-400">
+                                <Lock className="w-3 h-3" />
+                                Baca-saja
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="md:hidden divide-y divide-slate-200">
+                {db.locations.map((loc) => {
+                  const catName = loc.categoryId
+                    ? categoryMap.get(loc.categoryId)?.name ?? '-'
+                    : '-';
+                  const cond = loc.conditionStatus ?? 'Baik';
+                  const condCls =
+                    cond === 'Baik'
+                      ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                      : cond === 'Perlu Perhatian'
+                        ? 'bg-amber-50 text-amber-800 border-amber-200'
+                        : cond === 'Perbaikan'
+                          ? 'bg-blue-50 text-blue-800 border-blue-200'
+                          : 'bg-slate-100 text-slate-600 border-slate-300';
+                  return (
+                    <div key={loc.id} className="p-4 space-y-2 text-xs">
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <p className="text-sm font-semibold text-slate-900">{loc.name}</p>
+                          <p className="text-slate-500 mt-0.5">{loc.address || '-'}</p>
+                        </div>
+                        <span className={`inline-flex px-2 py-0.5 rounded border text-[11px] font-medium shrink-0 ${condCls}`}>
+                          {cond}
+                        </span>
+                      </div>
+                      <p className="text-slate-700">
+                        <span className="text-slate-400">Area:</span> {loc.areas.join(', ') || '-'}
+                      </p>
+                      <p className="text-slate-700">
+                        <span className="text-slate-400">Kategori:</span> {catName}
+                      </p>
+                      {loc.notes && (
+                        <p className="text-slate-600">
+                          <span className="text-slate-400">Catatan:</span> {loc.notes}
+                        </p>
+                      )}
+                      <div className="flex items-center justify-between gap-2 pt-1">
+                        <span className="text-[10px] text-slate-400 truncate">
+                          {loc.updatedBy ? `Edit: ${loc.updatedBy}` : ''}
+                        </span>
+                        {canEditMaster && (
+                          <button
+                            type="button"
+                            onClick={() => setEditingLocation(loc)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-slate-300 bg-white text-slate-700 font-medium"
+                          >
+                            <Pencil className="w-3 h-3" />
+                            Edit
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </>
+          )}
+        </section>
+      )}
+
+      {canEditMaster && (
+        <BuildingLocationEditModal
+          location={editingLocation}
+          categories={db.categories}
+          onClose={() => setEditingLocation(null)}
+          onSave={updateLocation}
+        />
       )}
 
       <ConfirmDialog

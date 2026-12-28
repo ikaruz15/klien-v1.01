@@ -29,7 +29,7 @@ export interface PersistedUiState {
   spareKeySearch: string;
   spareKeyFilter: string;
   // Building
-  buildingTab: 'tickets' | 'form';
+  buildingTab: 'tickets' | 'form' | 'locations';
   buildingSearch: string;
   buildingStatusFilter: 'Semua' | TicketStatus;
   buildingLocationFilter: string;
@@ -140,7 +140,7 @@ function readHashParams(): Partial<PersistedUiState> {
     if (ktab === 'overview' || ktab === 'batch' || ktab === 'history') out.spareKeyTab = ktab;
 
     const btab = params.get('btab');
-    if (btab === 'tickets' || btab === 'form') out.buildingTab = btab;
+    if (btab === 'tickets' || btab === 'form' || btab === 'locations') out.buildingTab = btab;
 
     const hscope = params.get('hscope');
     if (

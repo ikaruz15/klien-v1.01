@@ -401,7 +401,14 @@ export function TaxLegalPanel({ onOpenControlCard }: TaxLegalPanelProps) {
                         <td className="py-3 px-4 font-mono tabular-nums text-slate-700 whitespace-nowrap">
                           {rec.budgetYear}
                         </td>
-                        <td className="py-3 px-4 text-slate-700">{rec.kitchenLocation}</td>
+                        <td className="py-3 px-4 text-slate-700">
+                          <p>{rec.kitchenLocation}</p>
+                          {rec.updatedBy && (
+                            <p className="text-[10px] text-slate-400 mt-0.5">
+                              Edit: {rec.updatedBy}
+                            </p>
+                          )}
+                        </td>
                         <td className="py-3 px-4 text-right whitespace-nowrap">
                           <div className="inline-flex items-center gap-1">
                             {canManage ? (
@@ -409,11 +416,12 @@ export function TaxLegalPanel({ onOpenControlCard }: TaxLegalPanelProps) {
                                 <button
                                   type="button"
                                   onClick={() => openEditForm(rec)}
-                                  className="p-1.5 text-slate-500 hover:text-blue-800 hover:bg-blue-50 rounded cursor-pointer"
-                                  title="Edit jadwal pajak"
-                                  aria-label="Edit jadwal pajak"
+                                  className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-700 border border-slate-300 bg-white hover:text-blue-800 hover:border-blue-300 hover:bg-blue-50 rounded cursor-pointer"
+                                  title="Edit jadwal pajak & Uji KIR"
+                                  aria-label="Edit jadwal pajak & Uji KIR"
                                 >
-                                  <Pencil className="w-3.5 h-3.5" />
+                                  <Pencil className="w-3 h-3" />
+                                  Edit
                                 </button>
                                 <button
                                   type="button"
@@ -531,13 +539,19 @@ export function TaxLegalPanel({ onOpenControlCard }: TaxLegalPanelProps) {
                         )}
                       </div>
                     </div>
+                    {rec.updatedBy && (
+                      <p className="text-[10px] text-slate-400">
+                        Terakhir diubah oleh: {rec.updatedBy}
+                      </p>
+                    )}
                     {canManage && (
                       <div className="flex justify-end gap-2 pt-1">
                         <button
                           type="button"
                           onClick={() => openEditForm(rec)}
-                          className="px-2.5 py-1 rounded border border-slate-300 text-slate-700"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-slate-300 bg-white text-slate-700 font-medium"
                         >
+                          <Pencil className="w-3 h-3" />
                           Edit
                         </button>
                         <button

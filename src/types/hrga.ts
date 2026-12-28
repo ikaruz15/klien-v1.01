@@ -137,6 +137,8 @@ export interface Vehicle {
   kirCost?: number; // IDR integer
   kirPhotoDataUrl?: string;
   kirPhotoName?: string;
+  updatedBy?: string;
+  updatedAt?: string;
 }
 
 export interface VehicleTaxRecord {
@@ -153,6 +155,7 @@ export interface VehicleTaxRecord {
   kitchenLocation: string; // Lokasi Dapur
   notes?: string;
   createdBy?: string;
+  updatedBy?: string;
   updatedAt?: string;
   /** Data Uji KIR */
   kirRequired?: boolean;
@@ -268,17 +271,26 @@ export interface FieldAuditRecord {
   createdAt: string; // ISO
 }
 
+export type BuildingConditionStatus = 'Baik' | 'Perlu Perhatian' | 'Perbaikan' | 'Nonaktif';
+
 export interface BuildingLocation {
   id: string;
   name: string;
   address: string;
   areas: string[];
+  categoryId?: string;
+  conditionStatus?: BuildingConditionStatus;
+  notes?: string;
+  updatedBy?: string;
+  updatedAt?: string;
 }
 
 export interface AssetCategory {
   id: string;
   name: string;
   description: string;
+  updatedBy?: string;
+  updatedAt?: string;
 }
 
 export interface BuildingTicket {
@@ -343,7 +355,13 @@ export interface VehicleAuditLog {
   vehicleId: string;
   plateNumber: string;
   brandModel: string;
-  action: 'Nonaktifkan' | 'Aktifkan Kembali' | 'Hapus Permanen';
+  action:
+    | 'Nonaktifkan'
+    | 'Aktifkan Kembali'
+    | 'Hapus Permanen'
+    | 'Edit Data'
+    | 'Edit Pajak / KIR'
+    | 'Edit Bangunan';
   reason: string;
   performedBy: string;
   timestamp: string; // ISO

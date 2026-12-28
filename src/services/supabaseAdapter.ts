@@ -45,11 +45,17 @@ import {
 } from '../utils/branding';
 import {
   deleteKirCacheEntry,
+  deleteMasterExtrasEntry,
   loadFieldAuditsCache,
   loadKirCache,
+  loadMasterExtrasCache,
+  saveAuditMetaCache,
+  saveBuildingLocationExtras,
   saveFieldAuditsCache,
   saveKirTaxEntry,
   saveKirVehicleEntry,
+  type AuditMetaCached,
+  type BuildingLocationCachedExtras,
   type CachedFieldAudit,
   type KirCachedFields,
 } from '../utils/fleetExtrasCache';
@@ -152,29 +158,46 @@ function isMissingTableError(error: { code?: string; message?: string } | null |
   );
 }
 
-function isMissingKirColumnError(error: { code?: string; message?: string } | null | undefined): boolean {
+function isMissingOptionalColumnError(error: { code?: string; message?: string } | null | undefined): boolean {
   if (!error) return false;
   return (
     error.code === '42703' ||
     error.code === 'PGRST204' ||
-    /kir_/i.test(String(error.message ?? ''))
+    /kir_|updated_by|category_id|condition_status/i.test(String(error.message ?? ''))
   );
 }
 
-const KIR_ROW_KEYS = [
-  'kir_required',
-  'kir_number',
-  'kir_last_test_date',
-  'kir_expiry_date',
-  'kir_cost',
-  'kir_photo_path',
-  'kir_photo_name',
-] as const;
+const OPTIONAL_ROW_KEYS_BY_TABLE: Record<string, readonly string[]> = {
+  vehicles: [
+    'kir_required',
+    'kir_number',
+    'kir_last_test_date',
+    'kir_expiry_date',
+    'kir_cost',
+    'kir_photo_path',
+    'kir_photo_name',
+    'updated_by',
+  ],
+  vehicle_tax_records: [
+    'kir_required',
+    'kir_number',
+    'kir_last_test_date',
+    'kir_expiry_date',
+    'kir_cost',
+    'kir_photo_path',
+    'kir_photo_name',
+    'updated_by',
+  ],
+  building_locations: ['category_id', 'condition_status', 'notes', 'updated_by', 'updated_at'],
+  asset_categories: ['updated_by', 'updated_at'],
+};
 
-function stripKirKeys(rows: DbRow[]): DbRow[] {
+function stripOptionalKeys(table: string, rows: DbRow[]): DbRow[] {
+  const keys = OPTIONAL_ROW_KEYS_BY_TABLE[table] ?? [];
+  if (keys.length === 0) return rows;
   return rows.map((row) => {
     const copy: DbRow = { ...row };
-    for (const k of KIR_ROW_KEYS) delete copy[k];
+    for (const k of keys) delete copy[k];
     return copy;
   });
 }
@@ -182,10 +205,12 @@ function stripKirKeys(rows: DbRow[]): DbRow[] {
 function vehicleFromRow(
   r: DbRow,
   signedMap: Map<string, string>,
-  cachedKir?: KirCachedFields
+  cachedKir?: KirCachedFields,
+  cachedMeta?: AuditMetaCached
 ): Vehicle {
   const id = String(r.id);
   const hasKirCol = Object.prototype.hasOwnProperty.call(r, 'kir_required');
+  const hasUpdatedByCol = Object.prototype.hasOwnProperty.call(r, 'updated_by');
   const dbKirPhotoPath = optStr(r.kir_photo_path);
   const effectiveKirPhotoPath = hasKirCol ? dbKirPhotoPath : cachedKir?.kirPhotoPath;
   if (effectiveKirPhotoPath) {
@@ -243,6 +268,8 @@ function vehicleFromRow(
     kirCost: hasKirCol ? optNum(r.kir_cost) : cachedKir?.kirCost,
     kirPhotoDataUrl: resolvedKirPhoto,
     kirPhotoName: hasKirCol ? optStr(r.kir_photo_name) : cachedKir?.kirPhotoName,
+    updatedBy: hasUpdatedByCol ? optStr(r.updated_by) ?? cachedMeta?.updatedBy : cachedMeta?.updatedBy,
+    updatedAt: optStr(r.updated_at) ?? cachedMeta?.updatedAt,
   };
 }
 
@@ -265,6 +292,7 @@ async function vehicleToRow(v: Vehicle): Promise<DbRow> {
     kirPhotoDataUrl: !kirPhotoPath ? v.kirPhotoDataUrl : undefined,
     kirPhotoName: v.kirPhotoName,
   });
+  saveAuditMetaCache('vehicles', v.id, { updatedBy: v.updatedBy, updatedAt: v.updatedAt });
   return {
     id: v.id,
     unit_code: v.unitCode,
@@ -307,17 +335,20 @@ async function vehicleToRow(v: Vehicle): Promise<DbRow> {
     kir_cost: v.kirCost !== undefined ? Math.round(num(v.kirCost, 0)) : null,
     kir_photo_path: kirPhotoPath,
     kir_photo_name: nullStr(v.kirPhotoName),
-    updated_at: new Date().toISOString(),
+    updated_by: nullStr(v.updatedBy),
+    updated_at: v.updatedAt || new Date().toISOString(),
   };
 }
 
 function taxFromRow(
   r: DbRow,
   signedMap: Map<string, string>,
-  cachedKir?: KirCachedFields
+  cachedKir?: KirCachedFields,
+  cachedMeta?: AuditMetaCached
 ): VehicleTaxRecord {
   const id = String(r.id);
   const hasKirCol = Object.prototype.hasOwnProperty.call(r, 'kir_required');
+  const hasUpdatedByCol = Object.prototype.hasOwnProperty.call(r, 'updated_by');
   const dbKirPhotoPath = optStr(r.kir_photo_path);
   const effectiveKirPhotoPath = hasKirCol ? dbKirPhotoPath : cachedKir?.kirPhotoPath;
   if (effectiveKirPhotoPath) {
@@ -343,7 +374,8 @@ function taxFromRow(
     kitchenLocation: String(r.kitchen_location ?? '-'),
     notes: optStr(r.notes),
     createdBy: optStr(r.created_by),
-    updatedAt: optStr(r.updated_at),
+    updatedBy: hasUpdatedByCol ? optStr(r.updated_by) ?? cachedMeta?.updatedBy : cachedMeta?.updatedBy,
+    updatedAt: optStr(r.updated_at) ?? cachedMeta?.updatedAt,
     kirRequired: hasKirCol ? Boolean(r.kir_required) : cachedKir?.kirRequired,
     kirNumber: hasKirCol ? optStr(r.kir_number) : cachedKir?.kirNumber,
     kirLastTestDate: hasKirCol
@@ -377,6 +409,7 @@ async function taxToRow(t: VehicleTaxRecord): Promise<DbRow> {
     kirPhotoDataUrl: !kirPhotoPath ? t.kirPhotoDataUrl : undefined,
     kirPhotoName: t.kirPhotoName,
   });
+  saveAuditMetaCache('taxes', t.id, { updatedBy: t.updatedBy, updatedAt: t.updatedAt });
   return {
     id: t.id,
     vehicle_id: t.vehicleId,
@@ -398,6 +431,7 @@ async function taxToRow(t: VehicleTaxRecord): Promise<DbRow> {
     kir_cost: t.kirCost !== undefined ? Math.round(num(t.kirCost, 0)) : null,
     kir_photo_path: kirPhotoPath,
     kir_photo_name: nullStr(t.kirPhotoName),
+    updated_by: nullStr(t.updatedBy),
     updated_at: t.updatedAt || new Date().toISOString(),
   };
 }
@@ -713,37 +747,68 @@ function mutationToRow(m: VehiclePlacementMutation): DbRow {
   };
 }
 
-function locationFromRow(r: DbRow): BuildingLocation {
+function locationFromRow(r: DbRow, cached?: BuildingLocationCachedExtras): BuildingLocation {
+  const hasCat = Object.prototype.hasOwnProperty.call(r, 'category_id');
+  const hasCond = Object.prototype.hasOwnProperty.call(r, 'condition_status');
+  const hasNotes = Object.prototype.hasOwnProperty.call(r, 'notes');
+  const hasUpdatedBy = Object.prototype.hasOwnProperty.call(r, 'updated_by');
+  const hasUpdatedAt = Object.prototype.hasOwnProperty.call(r, 'updated_at');
   return {
     id: String(r.id),
     name: String(r.name ?? ''),
     address: String(r.address ?? ''),
     areas: Array.isArray(r.areas) ? (r.areas as string[]) : [],
+    categoryId: hasCat ? optStr(r.category_id) : cached?.categoryId,
+    conditionStatus: (hasCond
+      ? (optStr(r.condition_status) as BuildingLocation['conditionStatus']) ?? cached?.conditionStatus
+      : cached?.conditionStatus) ?? 'Baik',
+    notes: hasNotes ? optStr(r.notes) : cached?.notes,
+    updatedBy: hasUpdatedBy ? optStr(r.updated_by) ?? cached?.updatedBy : cached?.updatedBy,
+    updatedAt: hasUpdatedAt ? optStr(r.updated_at) ?? cached?.updatedAt : cached?.updatedAt,
   };
 }
 
 function locationToRow(l: BuildingLocation): DbRow {
+  saveBuildingLocationExtras(l.id, {
+    categoryId: l.categoryId,
+    conditionStatus: l.conditionStatus,
+    notes: l.notes,
+    updatedBy: l.updatedBy,
+    updatedAt: l.updatedAt,
+  });
   return {
     id: l.id,
     name: l.name,
     address: l.address ?? '',
     areas: l.areas ?? [],
+    category_id: nullStr(l.categoryId),
+    condition_status: nullStr(l.conditionStatus) ?? 'Baik',
+    notes: nullStr(l.notes),
+    updated_by: nullStr(l.updatedBy),
+    updated_at: l.updatedAt || new Date().toISOString(),
   };
 }
 
-function categoryFromRow(r: DbRow): AssetCategory {
+function categoryFromRow(r: DbRow, cachedMeta?: AuditMetaCached): AssetCategory {
+  const hasUpdatedBy = Object.prototype.hasOwnProperty.call(r, 'updated_by');
+  const hasUpdatedAt = Object.prototype.hasOwnProperty.call(r, 'updated_at');
   return {
     id: String(r.id),
     name: String(r.name ?? ''),
     description: String(r.description ?? ''),
+    updatedBy: hasUpdatedBy ? optStr(r.updated_by) ?? cachedMeta?.updatedBy : cachedMeta?.updatedBy,
+    updatedAt: hasUpdatedAt ? optStr(r.updated_at) ?? cachedMeta?.updatedAt : cachedMeta?.updatedAt,
   };
 }
 
 function categoryToRow(c: AssetCategory): DbRow {
+  saveAuditMetaCache('categories', c.id, { updatedBy: c.updatedBy, updatedAt: c.updatedAt });
   return {
     id: c.id,
     name: c.name,
     description: c.description ?? '',
+    updated_by: nullStr(c.updatedBy),
+    updated_at: c.updatedAt || new Date().toISOString(),
   };
 }
 
@@ -927,11 +992,8 @@ async function upsertRows(table: string, rows: DbRow[]): Promise<void> {
   const client = requireSupabase();
   const { error } = await client.from(table).upsert(rows, { onConflict: 'id' });
   if (error) {
-    if (
-      (table === 'vehicles' || table === 'vehicle_tax_records') &&
-      isMissingKirColumnError(error)
-    ) {
-      const stripped = stripKirKeys(rows);
+    if (table in OPTIONAL_ROW_KEYS_BY_TABLE && isMissingOptionalColumnError(error)) {
+      const stripped = stripOptionalKeys(table, rows);
       const { error: fallbackErr } = await client.from(table).upsert(stripped, { onConflict: 'id' });
       if (fallbackErr) {
         throw new Error(formatSupabaseError(fallbackErr, `Gagal menyimpan ke tabel ${table}.`).message);
@@ -1041,6 +1103,7 @@ export const supabaseAdapter = {
     ]);
 
     const kirCache = loadKirCache();
+    const masterExtras = loadMasterExtrasCache();
     const cachedFieldAudits = fieldAuditRows === null ? loadFieldAuditsCache() : [];
 
     // Batch generate / refresh signed URLs for all private hrga-media paths in one round trip
@@ -1136,16 +1199,20 @@ export const supabaseAdapter = {
 
     return {
       version: SEED_VERSION,
-      vehicles: vehicleRows.map((r) => vehicleFromRow(r, signedMap, kirCache.vehicles[String(r.id)])),
-      taxRecords: taxRows.map((r) => taxFromRow(r, signedMap, kirCache.taxes[String(r.id)])),
+      vehicles: vehicleRows.map((r) =>
+        vehicleFromRow(r, signedMap, kirCache.vehicles[String(r.id)], masterExtras.vehicles[String(r.id)])
+      ),
+      taxRecords: taxRows.map((r) =>
+        taxFromRow(r, signedMap, kirCache.taxes[String(r.id)], masterExtras.taxes[String(r.id)])
+      ),
       fleetLogs: fleetLogRows.map((r) => fleetLogFromRow(r, signedMap)),
       vehicleLoans: loanRows.map((r) => loanFromRow(r, signedMap)),
       spareKeyLogs: spareKeyRows.map(spareKeyFromRow),
       fieldAudits: hydratedFieldAudits,
       placementLocations: placementLocRows.map(placementLocFromRow),
       placementMutations: mutationRows.map(mutationFromRow),
-      locations: buildingLocRows.map(locationFromRow),
-      categories: categoryRows.map(categoryFromRow),
+      locations: buildingLocRows.map((r) => locationFromRow(r, masterExtras.locations[String(r.id)])),
+      categories: categoryRows.map((r) => categoryFromRow(r, masterExtras.categories[String(r.id)])),
       buildingTickets: ticketRows.map((r) => ticketFromRow(r, signedMap)),
       importLogs: importAuditRows.map(importAuditFromRow),
       vehicleAuditLogs: vehicleAuditRows.map(vehicleAuditFromRow),
@@ -1252,8 +1319,16 @@ export const supabaseAdapter = {
     await deleteRows('building_locations', dBuildingLoc.deletedIds);
     await deleteRows('asset_categories', dCategories.deletedIds);
 
-    for (const id of dTax.deletedIds) deleteKirCacheEntry('taxes', id);
-    for (const id of dVehicles.deletedIds) deleteKirCacheEntry('vehicles', id);
+    for (const id of dTax.deletedIds) {
+      deleteKirCacheEntry('taxes', id);
+      deleteMasterExtrasEntry('taxes', id);
+    }
+    for (const id of dVehicles.deletedIds) {
+      deleteKirCacheEntry('vehicles', id);
+      deleteMasterExtrasEntry('vehicles', id);
+    }
+    for (const id of dBuildingLoc.deletedIds) deleteMasterExtrasEntry('locations', id);
+    for (const id of dCategories.deletedIds) deleteMasterExtrasEntry('categories', id);
 
     // 3. Upserts (parents before children)
     await upsertRows('placement_locations', dPlacementLoc.changed.map(placementLocToRow));
