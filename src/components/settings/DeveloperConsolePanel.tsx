@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { useHrga } from '../../context/HrgaContext';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
+import { ExportDatabaseButton } from '../ui/ExportDatabaseButton';
 import { isDemoMode } from '../../utils/appConfig';
 import { isValidRestEndpoint } from '../../services/authService';
 import { hrgaService } from '../../services/hrgaService';
@@ -461,11 +462,15 @@ export function DeveloperConsolePanel({ inOverlay = false }: DeveloperConsolePan
 
           <div className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-md p-3 space-y-1 font-mono tabular-nums">
             <p>Armada: {db.vehicles.length} unit</p>
+            <p>Pajak &amp; KIR: {(db.taxRecords ?? []).length} jadwal</p>
+            <p>Audit Lapangan: {(db.fieldAudits ?? []).length} audit</p>
             <p>Log Servis: {db.fleetLogs.length} catatan</p>
             <p>Peminjaman: {db.vehicleLoans.length} log</p>
             <p>Audit Kunci: {db.spareKeyLogs.length} log</p>
             <p>Tiket Gedung: {db.buildingTickets.length} tiket</p>
           </div>
+
+          <ExportDatabaseButton variant="full" />
 
           {isCloudMode ? (
             <p className="text-[11px] text-slate-500 rounded-md border border-slate-200 bg-slate-50 px-3 py-2">

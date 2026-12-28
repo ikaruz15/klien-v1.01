@@ -11,6 +11,11 @@ import type {
 import { storageAdapter } from './storageAdapter';
 import { restAdapter } from './restAdapter';
 import { supabaseAdapter } from './supabaseAdapter';
+import {
+  exportDatabaseToXlsx,
+  type ExcelExportMeta,
+  type ExcelExportResult,
+} from './excelExportService';
 import { isSupabaseConfigured } from '../utils/appConfig';
 import {
   daysUntil,
@@ -351,6 +356,10 @@ export const hrgaService = {
   exportFullJson(db: HrgaDatabase): void {
     const content = JSON.stringify(db, null, 2);
     downloadTextFile(`backup-hrga-ops-${getTodayIsoDate()}.json`, content, 'application/json;charset=utf-8;');
+  },
+
+  exportDatabaseXlsx(db: HrgaDatabase, meta: ExcelExportMeta): ExcelExportResult {
+    return exportDatabaseToXlsx(db, meta);
   },
 
   exportPlacementCsv(db: HrgaDatabase, vehicles: Vehicle[]): void {

@@ -16,6 +16,7 @@ import { loadPersistedUiState, savePersistedUiState } from '../../utils/sessionS
 import { StatusBadge } from '../ui/StatusBadge';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { SearchableSelect } from '../ui/SearchableSelect';
+import { ExportDatabaseButton } from '../ui/ExportDatabaseButton';
 import { isAdminOrDev } from '../../utils/permissions';
 
 type ScopeMode = 'all' | 'fleet' | 'building' | 'imports';
@@ -274,6 +275,7 @@ export function HistoryPage() {
             <FileJson className="w-4 h-4 shrink-0" />
             Backup JSON
           </button>
+          <ExportDatabaseButton />
         </div>
       </div>
 

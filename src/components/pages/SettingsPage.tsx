@@ -30,6 +30,7 @@ import { isAdminOrDev, isDeveloper } from '../../utils/permissions';
 import { loadPersistedUiState, savePersistedUiState } from '../../utils/sessionState';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { CurrencyInput } from '../ui/CurrencyInput';
+import { ExportDatabaseButton } from '../ui/ExportDatabaseButton';
 import { AvailabilityBadge } from '../ui/UnitBadges';
 import { ImportDataPanel } from '../settings/ImportDataPanel';
 import { UserManagementPanel } from '../settings/UserManagementPanel';
@@ -638,6 +639,20 @@ export function SettingsPage() {
             </button>
           </div>
         </form>
+      )}
+
+      {tab === 'general' && isAdmin && (
+        <section className="max-w-2xl bg-white border border-slate-200 rounded-md p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="min-w-0">
+            <h2 className="text-sm font-semibold text-slate-900">
+              Export Database (.xlsx)
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
+              Unduh seluruh data aktif (armada, pajak &amp; KIR, audit lapangan, riwayat servis, peminjaman, kunci cadangan, dan bangunan) dalam satu file Excel multi-sheet.
+            </p>
+          </div>
+          <ExportDatabaseButton variant="primary" className="shrink-0" />
+        </section>
       )}
 
       {/* TAB: Master Vehicles */}
