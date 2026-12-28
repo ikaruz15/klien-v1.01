@@ -100,17 +100,20 @@ export function TaxLegalPanel({ onOpenControlCard }: TaxLegalPanelProps) {
 
   const vehicleOptions = useMemo(
     () =>
-      db.vehicles.map((v) => ({
-        value: v.id,
-        label: `${v.unitCode} · ${v.plateNumber}`,
-        subtitle: `${v.brandModel} · ${v.assignedUnit}`,
-        keywords: `${v.oldPlateNumber ?? ''} ${v.ownerEntity ?? ''} ${v.assetHolder ?? ''}`,
-      })),
-    [db.vehicles]
+      db.vehicles
+        .filter((v) => v.availabilityStatus !== 'Nonaktif' || v.id === editing?.vehicleId)
+        .map((v) => ({
+          value: v.id,
+          label: `${v.unitCode} · ${v.plateNumber}`,
+          subtitle: `${v.brandModel} · ${v.assignedUnit}`,
+          keywords: `${v.oldPlateNumber ?? ''} ${v.ownerEntity ?? ''} ${v.assetHolder ?? ''}`,
+        })),
+    [db.vehicles, editing?.vehicleId]
   );
 
   function openAddForm() {
-    const firstVeh = db.vehicles[0];
+    const firstVeh =
+      db.vehicles.find((v) => v.availabilityStatus !== 'Nonaktif') ?? db.vehicles[0];
     setEditing(null);
     setVehicleId(firstVeh?.id ?? '');
     setStnk5YearExpiry(firstVeh?.plate5YearDueDate ?? getRelativeIsoDate(730));

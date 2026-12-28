@@ -127,6 +127,48 @@ export function getVehicleWheelClass(type: VehicleType): 'R4' | 'R2' {
   return type === 'Motor Operasional' ? 'R2' : 'R4';
 }
 
+/**
+ * Mengembalikan true jika lokasi saat ini adalah Pool / Garasi / Karoseri / Bengkel
+ * sehingga label "Rencana/Milik: [Cabang]" perlu ditonjolkan.
+ */
+export function isPoolOrKaroseriLocation(locationName: string | undefined | null): boolean {
+  const low = normalizeLocationToken(locationName ?? '');
+  if (!low) return false;
+  return (
+    low.includes('pool') ||
+    low.includes('garasi') ||
+    low.includes('karoseri') ||
+    low.includes('bengkel')
+  );
+}
+
+/**
+ * Menyusun opsi unik untuk dropdown "Alokasi / Rencana Penempatan (Home Branch)"
+ * dari Master Lokasi Penempatan aktif, Master Gedung (opsional), dan nilai eksisting.
+ */
+export function buildPlannedLocationOptions(
+  placementLocations: PlacementLocation[],
+  buildingLocations: Array<{ name: string }> = [],
+  currentValue?: string
+): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const push = (raw?: string) => {
+    const clean = raw?.trim();
+    if (!clean) return;
+    const key = normalizeLocationToken(clean);
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    out.push(clean);
+  };
+  for (const loc of placementLocations) {
+    if (loc.isActive) push(loc.name);
+  }
+  for (const b of buildingLocations) push(b.name);
+  push(currentValue);
+  return out.sort((a, b) => a.localeCompare(b));
+}
+
 export const PLACEMENT_GROUPS: PlacementGroup[] = [
   'Dapur / Cabang',
   'Pool / Karoseri',

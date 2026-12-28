@@ -591,6 +591,18 @@ export function VehicleControlCardModal({
                       {vehicle.karoseriNotes || vehicle.notes || '-'}
                     </p>
                   </div>
+                  <div className="sm:col-span-2">
+                    <p className="text-xs text-slate-500">Alokasi / Rencana Penempatan (Home Branch)</p>
+                    <p className="text-xs font-semibold text-slate-900 mt-0.5">
+                      {vehicle.plannedLocation || 'Cadangan Bebas (Belum dialokasikan)'}
+                    </p>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <p className="text-xs text-slate-500">Remarks / Catatan Penempatan</p>
+                    <p className="text-xs text-slate-800 mt-0.5 leading-relaxed">
+                      {vehicle.placementRemarks || '-'}
+                    </p>
+                  </div>
                   <div>
                     <p className="text-xs text-slate-500">Jatuh Tempo Pajak Thn</p>
                     <p

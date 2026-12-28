@@ -121,6 +121,10 @@ export interface Vehicle {
   spareKeyCheckedBy?: string;
   /** Lokasi / Dapur Terkini */
   assignedUnit: string;
+  /** Alokasi / Rencana Penempatan (Home Branch) — terpisah dari lokasi fisik saat ini */
+  plannedLocation?: string;
+  /** Catatan / Remarks singkat terkait penempatan atau rencana alokasi */
+  placementRemarks?: string;
   placementStartDate?: string; // YYYY-MM-DD
   placementStatus?: PlacementStatus;
   locationNeedsVerification?: boolean;

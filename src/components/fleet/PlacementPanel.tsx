@@ -6,6 +6,7 @@ import {
   Check,
   Download,
   FileText,
+  Info,
   MapPin,
   Pencil,
   Plus,
@@ -29,10 +30,12 @@ import { hrgaService } from '../../services/hrgaService';
 import { formatDateId, formatDateTimeId, getTodayIsoDate } from '../../utils/format';
 import { isAdminOrDev } from '../../utils/permissions';
 import {
+  buildPlannedLocationOptions,
   classifyPlacementGroup,
   doesVehicleNeedLocationVerification,
   getVehiclePlacementStatus,
   getVehicleWheelClass,
+  isPoolOrKaroseriLocation,
   MUTATION_REASON_PRESETS,
   normalizeLocationToken,
   PLACEMENT_GROUPS,
@@ -46,6 +49,7 @@ import { SearchableSelect } from '../ui/SearchableSelect';
 
 interface PlacementPanelProps {
   onOpenControlCard: (vehicleId: string, mode: 'general' | 'service') => void;
+  onEditVehicle?: (vehicle: Vehicle) => void;
 }
 
 const VEHICLE_TYPES: VehicleType[] = [
@@ -94,7 +98,7 @@ function MutationStatusBadge({ status }: { status: PlacementMutationStatus }) {
   );
 }
 
-export function PlacementPanel({ onOpenControlCard }: PlacementPanelProps) {
+export function PlacementPanel({ onOpenControlCard, onEditVehicle }: PlacementPanelProps) {
   const {
     db,
     role,
@@ -113,6 +117,7 @@ export function PlacementPanel({ onOpenControlCard }: PlacementPanelProps) {
   const [subTab, setSubTab] = useState<'list' | 'history'>(persisted.placementSubTab);
   const [groupFilter, setGroupFilter] = useState<string>(persisted.placementGroupFilter);
   const [locationFilter, setLocationFilter] = useState<string>(persisted.placementLocationFilter);
+  const [plannedFilter, setPlannedFilter] = useState<string>(persisted.placementPlannedFilter);
   const [categoryFilter, setCategoryFilter] = useState<string>(persisted.placementCategoryFilter);
   const [holderFilter, setHolderFilter] = useState<string>(persisted.placementHolderFilter);
   const [onlyUnverified, setOnlyUnverified] = useState<boolean>(persisted.placementOnlyUnverified);
@@ -125,12 +130,22 @@ export function PlacementPanel({ onOpenControlCard }: PlacementPanelProps) {
       placementSubTab: subTab,
       placementGroupFilter: groupFilter,
       placementLocationFilter: locationFilter,
+      placementPlannedFilter: plannedFilter,
       placementCategoryFilter: categoryFilter,
       placementHolderFilter: holderFilter,
       placementOnlyUnverified: onlyUnverified,
       placementSearch: searchQuery,
     });
-  }, [subTab, groupFilter, locationFilter, categoryFilter, holderFilter, onlyUnverified, searchQuery]);
+  }, [
+    subTab,
+    groupFilter,
+    locationFilter,
+    plannedFilter,
+    categoryFilter,
+    holderFilter,
+    onlyUnverified,
+    searchQuery,
+  ]);
 
   // Modal states
   const [mutationModalOpen, setMutationModalOpen] = useState(false);
@@ -269,13 +284,38 @@ export function PlacementPanel({ onOpenControlCard }: PlacementPanelProps) {
     return Array.from(set).sort((a, b) => a.localeCompare(b));
   }, [baseVehicles]);
 
+  const plannedFilterOptions = useMemo(() => {
+    const names = buildPlannedLocationOptions(activePlacementLocations, db.locations ?? []);
+    const seen = new Set(names.map((n) => n.toLowerCase()));
+    const extra: string[] = [];
+    for (const v of baseVehicles) {
+      const val = v.plannedLocation?.trim();
+      if (val && !seen.has(val.toLowerCase())) {
+        seen.add(val.toLowerCase());
+        extra.push(val);
+      }
+    }
+    return [...names, ...extra].sort((a, b) => a.localeCompare(b));
+  }, [activePlacementLocations, db.locations, baseVehicles]);
+
   const filteredItems = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const locNorm = locationFilter === 'all' ? '' : normalizeLocationToken(locationFilter);
+    const plannedNorm =
+      plannedFilter === 'all' || plannedFilter === '__EMPTY__'
+        ? ''
+        : normalizeLocationToken(plannedFilter);
     return enrichedVehicles
       .filter((item) => {
         if (groupFilter !== 'all' && item.group !== groupFilter) return false;
         if (locNorm && normalizeLocationToken(item.displayLoc) !== locNorm) return false;
+        if (plannedFilter === '__EMPTY__') {
+          if (item.vehicle.plannedLocation?.trim()) return false;
+        } else if (plannedNorm) {
+          if (normalizeLocationToken(item.vehicle.plannedLocation ?? '') !== plannedNorm) {
+            return false;
+          }
+        }
         if (categoryFilter === 'R4' && item.wheelClass !== 'R4') return false;
         if (categoryFilter === 'R2' && item.wheelClass !== 'R2') return false;
         if (
@@ -295,7 +335,7 @@ export function PlacementPanel({ onOpenControlCard }: PlacementPanelProps) {
         if (onlyUnverified && !item.needsVerify) return false;
         if (q) {
           const v = item.vehicle;
-          const hay = `${v.unitCode} ${v.plateNumber} ${v.oldPlateNumber ?? ''} ${v.brandModel} ${v.type} ${v.bodyType ?? ''} ${v.assetHolder ?? ''} ${item.displayLoc} ${v.rawImportedLocation ?? ''} ${item.status}`.toLowerCase();
+          const hay = `${v.unitCode} ${v.plateNumber} ${v.oldPlateNumber ?? ''} ${v.brandModel} ${v.type} ${v.bodyType ?? ''} ${v.assetHolder ?? ''} ${item.displayLoc} ${v.plannedLocation ?? ''} ${v.placementRemarks ?? ''} ${v.rawImportedLocation ?? ''} ${item.status}`.toLowerCase();
           if (!hay.includes(q)) return false;
         }
         return true;
@@ -308,6 +348,7 @@ export function PlacementPanel({ onOpenControlCard }: PlacementPanelProps) {
     enrichedVehicles,
     groupFilter,
     locationFilter,
+    plannedFilter,
     categoryFilter,
     holderFilter,
     onlyUnverified,
@@ -317,6 +358,7 @@ export function PlacementPanel({ onOpenControlCard }: PlacementPanelProps) {
   const hasActiveFilters =
     groupFilter !== 'all' ||
     locationFilter !== 'all' ||
+    plannedFilter !== 'all' ||
     categoryFilter !== 'all' ||
     holderFilter !== 'all' ||
     onlyUnverified ||
@@ -325,6 +367,7 @@ export function PlacementPanel({ onOpenControlCard }: PlacementPanelProps) {
   function resetFilters() {
     setGroupFilter('all');
     setLocationFilter('all');
+    setPlannedFilter('all');
     setCategoryFilter('all');
     setHolderFilter('all');
     setOnlyUnverified(false);
@@ -505,8 +548,13 @@ export function PlacementPanel({ onOpenControlCard }: PlacementPanelProps) {
         {hasActiveFilters && (
           <p className="text-[11px] text-slate-600 mt-1">
             Filter aktif: Grup={groupFilter === 'all' ? 'Semua' : groupFilter} · Lokasi=
-            {locationFilter === 'all' ? 'Semua' : locationFilter} · Kategori=
-            {categoryFilter === 'all' ? 'Semua' : categoryFilter} · Pemegang=
+            {locationFilter === 'all' ? 'Semua' : locationFilter} · Alokasi=
+            {plannedFilter === 'all'
+              ? 'Semua'
+              : plannedFilter === '__EMPTY__'
+                ? 'Cadangan Bebas'
+                : plannedFilter}{' '}
+            · Kategori={categoryFilter === 'all' ? 'Semua' : categoryFilter} · Pemegang=
             {holderFilter === 'all' ? 'Semua' : holderFilter}
             {onlyUnverified ? ' · Hanya Perlu Verifikasi' : ''}
           </p>
@@ -789,6 +837,27 @@ export function PlacementPanel({ onOpenControlCard }: PlacementPanelProps) {
                 ]}
               />
 
+              <SearchableSelect
+                size="sm"
+                className="lg:col-span-2"
+                ariaLabel="Filter alokasi atau rencana penempatan"
+                value={plannedFilter}
+                onChange={setPlannedFilter}
+                placeholder="Semua Alokasi / Rencana"
+                searchPlaceholder="Cari rencana cabang..."
+                clearable
+                clearValue="all"
+                clearLabel="Reset filter alokasi"
+                options={[
+                  { value: 'all', label: 'Semua Alokasi / Rencana' },
+                  { value: '__EMPTY__', label: 'Cadangan Bebas (Tanpa Alokasi)' },
+                  ...plannedFilterOptions.map((name) => ({
+                    value: name,
+                    label: name,
+                  })),
+                ]}
+              />
+
               <div className="lg:col-span-3 flex flex-wrap items-center gap-2 justify-between sm:justify-end">
                 <button
                   type="button"
@@ -902,6 +971,25 @@ export function PlacementPanel({ onOpenControlCard }: PlacementPanelProps) {
                                 {item.displayLoc}
                               </span>
                               <span className="text-[10px] text-slate-500">{item.group}</span>
+                              {(v.plannedLocation || v.placementRemarks) && (
+                                <span
+                                  className={`mt-0.5 inline-flex items-center gap-1 w-fit px-1.5 py-0.5 rounded border text-[10px] font-medium ${
+                                    isPoolOrKaroseriLocation(item.displayLoc)
+                                      ? 'bg-amber-50 text-amber-900 border-amber-200'
+                                      : 'bg-slate-50 text-slate-700 border-slate-200'
+                                  }`}
+                                  title={
+                                    v.placementRemarks
+                                      ? `Remarks: ${v.placementRemarks}`
+                                      : `Alokasi / Rencana: ${v.plannedLocation || '-'}`
+                                  }
+                                >
+                                  {v.plannedLocation
+                                    ? `Rencana/Milik: ${v.plannedLocation}`
+                                    : 'Cadangan Bebas'}
+                                  {v.placementRemarks && <Info className="w-3 h-3 shrink-0" />}
+                                </span>
+                              )}
                               {item.needsVerify && (
                                 <span className="inline-flex items-center gap-1 text-[10px] font-medium text-amber-800">
                                   <AlertTriangle className="w-3 h-3 shrink-0" />
@@ -921,6 +1009,18 @@ export function PlacementPanel({ onOpenControlCard }: PlacementPanelProps) {
                           </td>
                           <td className="py-2.5 px-3 text-right whitespace-nowrap print-hidden">
                             <div className="inline-flex items-center gap-1.5">
+                              {canManage && onEditVehicle && (
+                                <button
+                                  type="button"
+                                  onClick={() => onEditVehicle(v)}
+                                  title="Edit Alokasi / Data Unit"
+                                  aria-label={`Edit ${v.unitCode}`}
+                                  className="px-2 py-1 rounded border border-slate-300 bg-white hover:bg-blue-50 hover:border-blue-300 hover:text-blue-800 text-[11px] font-medium text-slate-700 inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Pencil className="w-3 h-3" />
+                                  Edit
+                                </button>
+                              )}
                               {canManage && item.needsVerify && (
                                 <button
                                   type="button"
@@ -992,6 +1092,27 @@ export function PlacementPanel({ onOpenControlCard }: PlacementPanelProps) {
                         <p className="text-slate-500">Lokasi Saat Ini</p>
                         <p className="font-medium text-slate-900">{item.displayLoc}</p>
                         <p className="text-[10px] text-slate-500">{item.group}</p>
+                        {(v.plannedLocation || v.placementRemarks) && (
+                          <div className="mt-1 space-y-0.5">
+                            <span
+                              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-medium ${
+                                isPoolOrKaroseriLocation(item.displayLoc)
+                                  ? 'bg-amber-50 text-amber-900 border-amber-200'
+                                  : 'bg-slate-50 text-slate-700 border-slate-200'
+                              }`}
+                            >
+                              {v.plannedLocation
+                                ? `Rencana/Milik: ${v.plannedLocation}`
+                                : 'Cadangan Bebas'}
+                            </span>
+                            {v.placementRemarks && (
+                              <p className="text-[10px] text-slate-600 flex items-start gap-1">
+                                <Info className="w-3 h-3 shrink-0 mt-0.5 text-slate-400" />
+                                <span>{v.placementRemarks}</span>
+                              </p>
+                            )}
+                          </div>
+                        )}
                       </div>
                       <div>
                         <p className="text-slate-500">Pemegang Asset</p>
@@ -1012,7 +1133,7 @@ export function PlacementPanel({ onOpenControlCard }: PlacementPanelProps) {
                       </div>
                     )}
 
-                    <div className="flex items-center justify-end gap-2 pt-1">
+                    <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
                       <button
                         type="button"
                         onClick={() => onOpenControlCard(v.id, 'general')}
@@ -1021,6 +1142,16 @@ export function PlacementPanel({ onOpenControlCard }: PlacementPanelProps) {
                         <FileText className="w-3 h-3" />
                         Control Card
                       </button>
+                      {canManage && onEditVehicle && (
+                        <button
+                          type="button"
+                          onClick={() => onEditVehicle(v)}
+                          className="px-2.5 py-1.5 rounded border border-slate-300 bg-white text-[11px] font-medium text-slate-700 inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Pencil className="w-3 h-3" />
+                          Edit
+                        </button>
+                      )}
                       {canManage && item.needsVerify && (
                         <button
                           type="button"

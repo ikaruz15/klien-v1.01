@@ -3,6 +3,7 @@ import {
   Archive,
   ArchiveRestore,
   Image as ImageIcon,
+  Info,
   Loader2,
   Lock,
   Pencil,
@@ -31,15 +32,22 @@ import {
 } from '../../utils/branding';
 import { formatDateId, formatNumberId, getRelativeIsoDate } from '../../utils/format';
 import { isAdminOrDev, isDeveloper } from '../../utils/permissions';
+import { buildPlannedLocationOptions, isPoolOrKaroseriLocation } from '../../utils/placement';
 import { loadPersistedUiState, savePersistedUiState } from '../../utils/sessionState';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { CurrencyInput } from '../ui/CurrencyInput';
 import { ExportDatabaseButton } from '../ui/ExportDatabaseButton';
+import { SearchableSelect } from '../ui/SearchableSelect';
 import { AvailabilityBadge } from '../ui/UnitBadges';
 import { ImportDataPanel } from '../settings/ImportDataPanel';
 import { UserManagementPanel } from '../settings/UserManagementPanel';
 import { DeveloperConsolePanel } from '../settings/DeveloperConsolePanel';
 import { VehicleEditModal } from '../fleet/VehicleEditModal';
+import {
+  VehicleLifecycleModal,
+  type VehicleLifecycleAction,
+  type VehicleLifecycleTarget,
+} from '../fleet/VehicleLifecycleModal';
 import { BuildingLocationEditModal } from '../building/BuildingLocationEditModal';
 
 type SettingsTab =
@@ -51,9 +59,6 @@ type SettingsTab =
   | 'categories'
   | 'developer';
 type VehicleStatusFilter = 'all' | 'active' | 'inactive';
-
-const QUICK_REASONS_ARCHIVE = ['Dijual', 'Ditarik vendor', 'Rusak berat', 'Salah input'];
-const QUICK_REASONS_DELETE = ['Salah input', 'Data duplikat', 'Unit uji coba'];
 
 const VEHICLE_TYPES: VehicleType[] = [
   'MPV',
@@ -158,6 +163,8 @@ export function SettingsPage() {
   const [vKeyState, setVKeyState] = useState<SpareKeyState>('Ada');
   const [vKeyLocation, setVKeyLocation] = useState('Brankas HRGA');
   const [vUnit, setVUnit] = useState('');
+  const [vPlannedLocation, setVPlannedLocation] = useState('');
+  const [vPlacementRemarks, setVPlacementRemarks] = useState('');
   const [vKirRequired, setVKirRequired] = useState(false);
   const [vKirNumber, setVKirNumber] = useState('');
   const [vKirLastDate, setVKirLastDate] = useState('');
@@ -185,11 +192,7 @@ export function SettingsPage() {
   const [editingCategory, setEditingCategory] = useState<AssetCategory | null>(null);
   const [editCatName, setEditCatName] = useState('');
   const [editCatDesc, setEditCatDesc] = useState('');
-  const [vehicleActionModal, setVehicleActionModal] = useState<{
-    kind: 'deactivate' | 'reactivate' | 'delete';
-    vehicle: Vehicle;
-  } | null>(null);
-  const [vehicleActionReason, setVehicleActionReason] = useState('');
+  const [vehicleActionModal, setVehicleActionModal] = useState<VehicleLifecycleTarget | null>(null);
 
   async function handleLogoFileChange(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
@@ -305,6 +308,8 @@ export function SettingsPage() {
       spareKeyState: vKeyState,
       spareKeyLocation: vKeyLocation.trim() || 'Brankas HRGA',
       assignedUnit: vUnit.trim() || 'Operasional Umum',
+      plannedLocation: vPlannedLocation.trim() || undefined,
+      placementRemarks: vPlacementRemarks.trim() || undefined,
       kirRequired: vKirRequired,
       kirNumber: vKirRequired ? vKirNumber.trim() || undefined : undefined,
       kirLastTestDate: vKirRequired ? vKirLastDate || undefined : undefined,
@@ -325,6 +330,8 @@ export function SettingsPage() {
     setVBpkbLocation('');
     setVKaroseri('');
     setVUnit('');
+    setVPlannedLocation('');
+    setVPlacementRemarks('');
     setVKm(0);
     setVKirRequired(false);
     setVKirNumber('');
@@ -738,8 +745,30 @@ export function SettingsPage() {
                   type="text"
                   value={vUnit}
                   onChange={(e) => setVUnit(e.target.value)}
-                  placeholder="Lokasi / Dapur Terkini"
+                  placeholder="Lokasi / Dapur Terkini (fisik unit)"
                   className="h-10 px-3 rounded-md border border-slate-300 bg-white text-xs text-slate-900"
+                />
+                <SearchableSelect
+                  size="sm"
+                  options={buildPlannedLocationOptions(
+                    db.placementLocations ?? [],
+                    db.locations ?? []
+                  ).map((name) => ({ value: name, label: name }))}
+                  value={vPlannedLocation}
+                  onChange={setVPlannedLocation}
+                  placeholder="Alokasi / Rencana Penempatan (opsional)"
+                  searchPlaceholder="Cari cabang / dapur..."
+                  clearable
+                  clearValue=""
+                  clearLabel="Kosongkan (unit cadangan bebas)"
+                  ariaLabel="Alokasi / Rencana Penempatan"
+                />
+                <input
+                  type="text"
+                  value={vPlacementRemarks}
+                  onChange={(e) => setVPlacementRemarks(e.target.value)}
+                  placeholder="Remarks Penempatan (mis. parkir sementara di Pool)"
+                  className="sm:col-span-2 h-10 px-3 rounded-md border border-slate-300 bg-white text-xs text-slate-900"
                 />
                 <input
                   type="text"
@@ -984,14 +1013,7 @@ export function SettingsPage() {
                       const isInactive = v.availabilityStatus === 'Nonaktif';
                       const counts = hrgaService.getVehicleHistoryCounts(db, v.id);
                       const hasHistory = counts.totalCount > 0;
-                      const historyBreakdown = [
-                        counts.serviceCount > 0 ? `${counts.serviceCount} servis` : '',
-                        counts.inspectionCount > 0 ? `${counts.inspectionCount} inspeksi` : '',
-                        counts.loanCount > 0 ? `${counts.loanCount} pinjam` : '',
-                        counts.keyAuditCount > 0 ? `${counts.keyAuditCount} cek kunci` : '',
-                      ]
-                        .filter(Boolean)
-                        .join(', ');
+                      const historyBreakdown = hrgaService.formatVehicleHistoryBreakdown(counts);
 
                       return (
                         <div
@@ -1021,6 +1043,26 @@ export function SettingsPage() {
                               </span>{' '}
                               · Kunci: {v.spareKeyState} ({v.spareKeyLocation})
                             </p>
+                            {(v.plannedLocation || v.placementRemarks) && (
+                              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                                {v.plannedLocation && (
+                                  <span
+                                    className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border font-medium ${
+                                      isPoolOrKaroseriLocation(v.assignedUnit)
+                                        ? 'bg-amber-50 text-amber-900 border-amber-200'
+                                        : 'bg-slate-50 text-slate-700 border-slate-200'
+                                    }`}
+                                    title={v.placementRemarks || undefined}
+                                  >
+                                    Rencana/Milik: {v.plannedLocation}
+                                    {v.placementRemarks && <Info className="w-3 h-3 shrink-0" />}
+                                  </span>
+                                )}
+                                {v.placementRemarks && (
+                                  <span className="text-slate-500">{v.placementRemarks}</span>
+                                )}
+                              </div>
+                            )}
                             <p className="text-[11px] text-slate-500">
                               {hasHistory
                                 ? `Riwayat tercatat: ${historyBreakdown}`
@@ -1050,10 +1092,9 @@ export function SettingsPage() {
                               {isInactive ? (
                                 <button
                                   type="button"
-                                  onClick={() => {
-                                    setVehicleActionReason('');
-                                    setVehicleActionModal({ kind: 'reactivate', vehicle: v });
-                                  }}
+                                  onClick={() =>
+                                    setVehicleActionModal({ kind: 'reactivate', vehicle: v })
+                                  }
                                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-emerald-300 bg-white hover:bg-emerald-50 text-xs font-medium text-emerald-800 whitespace-nowrap cursor-pointer"
                                 >
                                   <ArchiveRestore className="w-3.5 h-3.5 shrink-0" />
@@ -1062,10 +1103,9 @@ export function SettingsPage() {
                               ) : (
                                 <button
                                   type="button"
-                                  onClick={() => {
-                                    setVehicleActionReason('');
-                                    setVehicleActionModal({ kind: 'deactivate', vehicle: v });
-                                  }}
+                                  onClick={() =>
+                                    setVehicleActionModal({ kind: 'deactivate', vehicle: v })
+                                  }
                                   disabled={counts.hasActiveLoan}
                                   title={
                                     counts.hasActiveLoan
@@ -1092,10 +1132,9 @@ export function SettingsPage() {
                               ) : (
                                 <button
                                   type="button"
-                                  onClick={() => {
-                                    setVehicleActionReason('');
-                                    setVehicleActionModal({ kind: 'delete', vehicle: v });
-                                  }}
+                                  onClick={() =>
+                                    setVehicleActionModal({ kind: 'delete', vehicle: v })
+                                  }
                                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-red-200 bg-white hover:bg-red-50 text-xs font-medium text-red-700 whitespace-nowrap cursor-pointer"
                                 >
                                   <Trash2 className="w-3.5 h-3.5 shrink-0" />
@@ -1389,156 +1428,23 @@ export function SettingsPage() {
       />
 
       {/* Vehicle Deactivate / Reactivate / Delete Modal with Reason & Audit */}
-      {vehicleActionModal && (
-        <div
-          className="fixed inset-0 z-50 bg-slate-900/55 flex items-center justify-center p-4"
-          role="dialog"
-          aria-modal="true"
-          onClick={() => setVehicleActionModal(null)}
-        >
-          <form
-            onClick={(e) => e.stopPropagation()}
-            onSubmit={(e) => {
-              e.preventDefault();
-              const trimmed = vehicleActionReason.trim();
-              if (
-                (vehicleActionModal.kind === 'deactivate' ||
-                  vehicleActionModal.kind === 'delete') &&
-                !trimmed
-              ) {
-                notify('error', 'Alasan wajib diisi', 'Cantumkan alasan untuk tercatat di audit log.');
-                return;
-              }
-              let ok = false;
-              if (vehicleActionModal.kind === 'deactivate') {
-                ok = deactivateVehicle(vehicleActionModal.vehicle.id, trimmed);
-              } else if (vehicleActionModal.kind === 'reactivate') {
-                ok = reactivateVehicle(
-                  vehicleActionModal.vehicle.id,
-                  trimmed || 'Diaktifkan kembali untuk operasional.'
-                );
-              } else {
-                ok = deleteVehicle(vehicleActionModal.vehicle.id, trimmed);
-              }
-              if (ok) {
-                setVehicleActionModal(null);
-                setVehicleActionReason('');
-              }
-            }}
-            className="w-full max-w-md bg-white border border-slate-200 rounded-md overflow-hidden"
-          >
-            <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between gap-2">
-              <h3 className="text-sm font-semibold text-slate-900">
-                {vehicleActionModal.kind === 'deactivate'
-                  ? 'Nonaktifkan / Arsipkan Unit Armada'
-                  : vehicleActionModal.kind === 'reactivate'
-                    ? 'Aktifkan Kembali Unit Armada'
-                    : 'Hapus Permanen Unit Armada'}
-              </h3>
-              <button
-                type="button"
-                onClick={() => setVehicleActionModal(null)}
-                className="p-1 text-slate-400 hover:text-slate-900 cursor-pointer"
-                aria-label="Tutup"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="p-5 space-y-4">
-              <div className="rounded-md bg-slate-50 border border-slate-200 px-3.5 py-2.5 text-xs">
-                <p className="font-semibold text-slate-900">
-                  <span className="font-mono">{vehicleActionModal.vehicle.plateNumber}</span> —{' '}
-                  {vehicleActionModal.vehicle.brandModel} ({vehicleActionModal.vehicle.year})
-                </p>
-                <p className="text-slate-600 mt-1">
-                  {vehicleActionModal.kind === 'deactivate'
-                    ? 'Unit akan disembunyikan dari form peminjaman dan inspeksi baru. Seluruh riwayat servis, peminjaman, dan Control Card tetap tersimpan utuh.'
-                    : vehicleActionModal.kind === 'reactivate'
-                      ? 'Status unit akan kembali menjadi "Tersedia di Garasi" dan kembali muncul di form operasional.'
-                      : 'Tindakan ini menghapus data master unit secara permanen karena belum memiliki riwayat transaksi. Audit log penghapusan tetap dicatat.'}
-                </p>
-              </div>
-
-              {(vehicleActionModal.kind === 'deactivate' ||
-                vehicleActionModal.kind === 'delete') && (
-                <div className="space-y-1.5">
-                  <p className="text-[11px] font-medium text-slate-600">Pilih alasan cepat:</p>
-                  <div className="flex flex-wrap gap-1.5">
-                    {(vehicleActionModal.kind === 'deactivate'
-                      ? QUICK_REASONS_ARCHIVE
-                      : QUICK_REASONS_DELETE
-                    ).map((preset) => (
-                      <button
-                        key={preset}
-                        type="button"
-                        onClick={() => setVehicleActionReason(preset)}
-                        className={`px-2.5 py-1 rounded border text-xs cursor-pointer transition-colors ${
-                          vehicleActionReason === preset
-                            ? 'bg-slate-900 text-white border-slate-900'
-                            : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
-                        }`}
-                      >
-                        {preset}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              <div>
-                <label
-                  htmlFor="veh-action-reason"
-                  className="block text-xs font-medium text-slate-700 mb-1.5"
-                >
-                  Catatan Alasan{' '}
-                  {vehicleActionModal.kind === 'reactivate' ? '(Opsional)' : '*'}
-                </label>
-                <textarea
-                  id="veh-action-reason"
-                  rows={2}
-                  required={vehicleActionModal.kind !== 'reactivate'}
-                  value={vehicleActionReason}
-                  onChange={(e) => setVehicleActionReason(e.target.value)}
-                  placeholder={
-                    vehicleActionModal.kind === 'deactivate'
-                      ? 'Contoh: Unit dijual per Desember 2026 / ditarik vendor sewa'
-                      : vehicleActionModal.kind === 'reactivate'
-                        ? 'Contoh: Selesai masa istirahat / kembali operasional cabang'
-                        : 'Contoh: Salah input plat nomor saat pendaftaran awal'
-                  }
-                  className="w-full p-2.5 rounded-md border border-slate-300 bg-white text-xs sm:text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-800/20 focus:border-blue-800"
-                />
-              </div>
-            </div>
-
-            <div className="px-5 py-3 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setVehicleActionModal(null)}
-                className="px-4 py-2 rounded-md border border-slate-300 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
-              >
-                Batal
-              </button>
-              <button
-                type="submit"
-                className={`px-4 py-2 rounded-md text-xs font-medium text-white cursor-pointer ${
-                  vehicleActionModal.kind === 'delete'
-                    ? 'bg-red-700 hover:bg-red-800'
-                    : vehicleActionModal.kind === 'deactivate'
-                      ? 'bg-amber-700 hover:bg-amber-800'
-                      : 'bg-emerald-700 hover:bg-emerald-800'
-                }`}
-              >
-                {vehicleActionModal.kind === 'deactivate'
-                  ? 'Ya, Nonaktifkan'
-                  : vehicleActionModal.kind === 'reactivate'
-                    ? 'Aktifkan Kembali'
-                    : 'Ya, Hapus Permanen'}
-              </button>
-            </div>
-          </form>
-        </div>
+      {isAdmin && (
+        <VehicleLifecycleModal
+          target={vehicleActionModal}
+          historyBreakdown={
+            vehicleActionModal
+              ? hrgaService.formatVehicleHistoryBreakdown(
+                  hrgaService.getVehicleHistoryCounts(db, vehicleActionModal.vehicle.id)
+                )
+              : undefined
+          }
+          onClose={() => setVehicleActionModal(null)}
+          onConfirm={(kind: VehicleLifecycleAction, vehicleId: string, reason: string) => {
+            if (kind === 'deactivate') return deactivateVehicle(vehicleId, reason);
+            if (kind === 'reactivate') return reactivateVehicle(vehicleId, reason);
+            return deleteVehicle(vehicleId, reason);
+          }}
+        />
       )}
 
       {isAdmin && (

@@ -1,12 +1,15 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Archive,
+  ArchiveRestore,
   Calendar,
   Car,
   Check,
   FileText,
   Gauge,
   Image as ImageIcon,
+  Info,
   KeyRound,
   Lock,
   Pencil,
@@ -16,6 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import { useHrga } from '../../context/HrgaContext';
+import { hrgaService } from '../../services/hrgaService';
 import type {
   FleetRecordType,
   ServiceDocumentStatus,
@@ -33,6 +37,7 @@ import {
   isRecordLocked,
 } from '../../utils/format';
 import { isAdminOrDev } from '../../utils/permissions';
+import { isPoolOrKaroseriLocation } from '../../utils/placement';
 import { CurrencyInput } from '../ui/CurrencyInput';
 import { ImageUploadField } from '../ui/ImageUploadField';
 import { SearchableSelect } from '../ui/SearchableSelect';
@@ -46,6 +51,11 @@ import { ServiceHistoryPpPanel } from '../fleet/ServiceHistoryPpPanel';
 import { PlacementPanel } from '../fleet/PlacementPanel';
 import { FieldAuditPanel } from '../fleet/FieldAuditPanel';
 import { VehicleEditModal } from '../fleet/VehicleEditModal';
+import {
+  VehicleLifecycleModal,
+  type VehicleLifecycleAction,
+  type VehicleLifecycleTarget,
+} from '../fleet/VehicleLifecycleModal';
 import {
   loadPersistedUiState,
   savePersistedUiState,
@@ -88,12 +98,17 @@ export function FleetPage() {
     updateFleetLogStatus,
     updateVehicle,
     updateVehicleAvailability,
+    deactivateVehicle,
+    reactivateVehicle,
+    deleteVehicle,
     deleteFleetLog,
     notify,
   } = useHrga();
 
   const canEditMaster = isAdminOrDev(role);
   const [editingVehicle, setEditingVehicle] = useState<Vehicle | null>(null);
+  const [lifecycleModal, setLifecycleModal] = useState<VehicleLifecycleTarget | null>(null);
+  const [unitStatusFilter, setUnitStatusFilter] = useState<'all' | 'active' | 'inactive'>('all');
 
   const persisted = useMemo(() => loadPersistedUiState(), []);
 
@@ -237,9 +252,20 @@ export function FleetPage() {
     [db.vehicles]
   );
 
+  const activeVehicleCount = useMemo(
+    () => db.vehicles.filter((v) => v.availabilityStatus !== 'Nonaktif').length,
+    [db.vehicles]
+  );
+  const inactiveVehicleCount = useMemo(
+    () => db.vehicles.filter((v) => v.availabilityStatus === 'Nonaktif').length,
+    [db.vehicles]
+  );
+
   const filteredVehicles = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return db.vehicles.filter((v) => {
+      if (unitStatusFilter === 'active' && v.availabilityStatus === 'Nonaktif') return false;
+      if (unitStatusFilter === 'inactive' && v.availabilityStatus !== 'Nonaktif') return false;
       const matchesQuery =
         !q ||
         `${v.unitCode} ${v.plateNumber} ${v.oldPlateNumber ?? ''} ${v.brandModel} ${v.type} ${v.bodyType ?? ''} ${v.ownerEntity ?? ''} ${v.assetHolder ?? ''} ${v.bpkbNumber ?? ''} ${v.assignedUnit} ${v.availabilityStatus} ${v.spareKeyState}`
@@ -260,7 +286,7 @@ export function FleetPage() {
       }
       return true;
     });
-  }, [db.vehicles, db.settings.reminderDaysStnk, searchQuery, dueFilter]);
+  }, [db.vehicles, db.settings.reminderDaysStnk, searchQuery, dueFilter, unitStatusFilter]);
 
   const selectedVehicle = useMemo(
     () => db.vehicles.find((v) => v.id === selectedVehicleId) ?? filteredVehicles[0] ?? null,
@@ -504,11 +530,35 @@ export function FleetPage() {
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
           {/* Unit List */}
           <div className="xl:col-span-5 bg-white border border-slate-200 rounded-md overflow-hidden">
-            <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
-              <h2 className="text-sm font-semibold text-slate-900">Daftar Kendaraan</h2>
-              <span className="text-xs font-mono tabular-nums text-slate-500">
-                {filteredVehicles.length} unit
-              </span>
+            <div className="px-4 py-3 border-b border-slate-200 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-sm font-semibold text-slate-900">Daftar Kendaraan</h2>
+                <span className="text-xs font-mono tabular-nums text-slate-500">
+                  {filteredVehicles.length} unit
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(
+                  [
+                    { id: 'all', label: `Semua (${db.vehicles.length})` },
+                    { id: 'active', label: `Aktif (${activeVehicleCount})` },
+                    { id: 'inactive', label: `Nonaktif (${inactiveVehicleCount})` },
+                  ] as const
+                ).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setUnitStatusFilter(item.id)}
+                    className={`px-2 py-1 rounded border text-[11px] font-medium cursor-pointer transition-colors ${
+                      unitStatusFilter === item.id
+                        ? 'bg-slate-900 text-white border-slate-900'
+                        : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
             </div>
 
             {filteredVehicles.length === 0 ? (
@@ -521,12 +571,20 @@ export function FleetPage() {
                   const stnkDays = daysUntil(v.stnkDueDate);
                   const isDue = stnkDays <= db.settings.reminderDaysStnk;
                   const isSelected = selectedVehicle?.id === v.id;
+                  const isInactive = v.availabilityStatus === 'Nonaktif';
+                  const counts = hrgaService.getVehicleHistoryCounts(db, v.id);
+                  const hasHistory = counts.totalCount > 0;
+                  const historyBreakdown = hrgaService.formatVehicleHistoryBreakdown(counts);
                   return (
                     <div
                       key={v.id}
                       onClick={() => setSelectedVehicleId(v.id)}
                       className={`px-4 py-3.5 transition-colors cursor-pointer ${
-                        isSelected ? 'bg-blue-50/60' : 'hover:bg-slate-50'
+                        isSelected
+                          ? 'bg-blue-50/60'
+                          : isInactive
+                            ? 'bg-slate-50/75 hover:bg-slate-100/70'
+                            : 'hover:bg-slate-50'
                       }`}
                     >
                       <div className="flex items-start justify-between gap-2">
@@ -546,6 +604,30 @@ export function FleetPage() {
                             </p>
                           )}
                           <p className="text-sm text-slate-700 truncate mt-0.5">{v.brandModel}</p>
+                          {(isPoolOrKaroseriLocation(v.assignedUnit) || v.plannedLocation) &&
+                            (v.plannedLocation || v.placementRemarks) && (
+                              <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px]">
+                                <span
+                                  className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border font-medium ${
+                                    isPoolOrKaroseriLocation(v.assignedUnit)
+                                      ? 'bg-amber-50 text-amber-900 border-amber-200'
+                                      : 'bg-slate-100 text-slate-700 border-slate-200'
+                                  }`}
+                                  title={
+                                    v.placementRemarks
+                                      ? `Remarks: ${v.placementRemarks}`
+                                      : `Alokasi / Rencana Penempatan: ${v.plannedLocation || '-'}`
+                                  }
+                                >
+                                  {v.plannedLocation
+                                    ? `Rencana/Milik: ${v.plannedLocation}`
+                                    : 'Cadangan Bebas'}
+                                  {v.placementRemarks && (
+                                    <Info className="w-3 h-3 shrink-0 opacity-80" />
+                                  )}
+                                </span>
+                              </div>
+                            )}
                         </div>
                         <span className="text-xs font-mono tabular-nums text-slate-600 shrink-0">
                           {formatNumberId(v.lastOdometerKm)} km
@@ -627,6 +709,73 @@ export function FleetPage() {
                           </button>
                         </div>
                       </div>
+
+                      {canEditMaster && (
+                        <div className="mt-2 pt-2 border-t border-slate-100 flex flex-wrap items-center gap-1.5">
+                          {isInactive ? (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setLifecycleModal({ kind: 'reactivate', vehicle: v });
+                              }}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded border border-emerald-300 bg-white hover:bg-emerald-50 text-[11px] font-medium text-emerald-800 whitespace-nowrap cursor-pointer"
+                            >
+                              <ArchiveRestore className="w-3 h-3 shrink-0" />
+                              Aktifkan Kembali
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setLifecycleModal({ kind: 'deactivate', vehicle: v });
+                              }}
+                              disabled={counts.hasActiveLoan}
+                              title={
+                                counts.hasActiveLoan
+                                  ? 'Selesaikan peminjaman aktif terlebih dahulu sebelum menonaktifkan'
+                                  : 'Ubah status unit menjadi Nonaktif tanpa menghapus riwayat Control Card'
+                              }
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded border border-amber-300 bg-white hover:bg-amber-50 text-[11px] font-medium text-amber-900 whitespace-nowrap cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+                            >
+                              <Archive className="w-3 h-3 shrink-0" />
+                              Nonaktifkan / Arsipkan
+                            </button>
+                          )}
+                          {hasHistory ? (
+                            <button
+                              type="button"
+                              disabled
+                              onClick={(e) => e.stopPropagation()}
+                              title={`Hapus permanen dikunci karena sudah memiliki riwayat (${historyBreakdown}). Gunakan Nonaktifkan / Arsipkan.`}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-200 bg-slate-100 text-[11px] font-medium text-slate-400 whitespace-nowrap cursor-not-allowed"
+                            >
+                              <Lock className="w-3 h-3 shrink-0" />
+                              Hapus Permanen
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setLifecycleModal({ kind: 'delete', vehicle: v });
+                              }}
+                              title="Unit belum memiliki riwayat transaksi — aman dihapus permanen"
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded border border-red-200 bg-white hover:bg-red-50 text-[11px] font-medium text-red-700 whitespace-nowrap cursor-pointer"
+                            >
+                              <Trash2 className="w-3 h-3 shrink-0" />
+                              Hapus Permanen
+                            </button>
+                          )}
+                        </div>
+                      )}
+                      {isInactive && v.deactivationReason && (
+                        <p className="mt-1.5 text-[11px] text-amber-800">
+                          Arsip: {v.deactivationReason}
+                          {v.deactivatedBy ? ` · Oleh ${v.deactivatedBy}` : ''}
+                        </p>
+                      )}
                     </div>
                   );
                 })}
@@ -872,29 +1021,144 @@ export function FleetPage() {
                         {selectedVehicle.karoseriNotes || selectedVehicle.notes || '-'}
                       </p>
                     </div>
+                    <div>
+                      <p className="text-slate-500">Alokasi / Rencana Penempatan</p>
+                      <p className="font-medium text-slate-900 mt-0.5">
+                        {selectedVehicle.plannedLocation || 'Cadangan Bebas (Belum dialokasikan)'}
+                      </p>
+                    </div>
+                    <div className="sm:col-span-2">
+                      <p className="text-slate-500">Remarks / Catatan Penempatan</p>
+                      <p className="text-slate-800 mt-0.5">
+                        {selectedVehicle.placementRemarks || '-'}
+                      </p>
+                    </div>
                   </div>
 
                   {/* Quick availability status switcher */}
                   <div className="mt-4 pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
                     <span className="text-xs text-slate-500">Ubah status ketersediaan unit:</span>
-                    <select
-                      value={selectedVehicle.availabilityStatus}
-                      onChange={(e) =>
-                        updateVehicleAvailability(
-                          selectedVehicle.id,
-                          e.target.value as VehicleAvailabilityStatus
-                        )
-                      }
-                      className="h-8 px-2.5 rounded border border-slate-300 bg-white text-xs font-medium text-slate-800"
-                      aria-label="Status ketersediaan unit"
-                    >
-                      {AVAILABILITY_OPTIONS.map((opt) => (
-                        <option key={opt} value={opt}>
-                          {opt}
-                        </option>
-                      ))}
-                    </select>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <select
+                        value={selectedVehicle.availabilityStatus}
+                        onChange={(e) => {
+                          const nextStatus = e.target.value as VehicleAvailabilityStatus;
+                          if (nextStatus === 'Nonaktif') {
+                            if (canEditMaster) {
+                              setLifecycleModal({ kind: 'deactivate', vehicle: selectedVehicle });
+                            }
+                            return;
+                          }
+                          if (
+                            selectedVehicle.availabilityStatus === 'Nonaktif' &&
+                            canEditMaster
+                          ) {
+                            setLifecycleModal({ kind: 'reactivate', vehicle: selectedVehicle });
+                            return;
+                          }
+                          updateVehicleAvailability(selectedVehicle.id, nextStatus);
+                        }}
+                        className="h-8 px-2.5 rounded border border-slate-300 bg-white text-xs font-medium text-slate-800"
+                        aria-label="Status ketersediaan unit"
+                      >
+                        {AVAILABILITY_OPTIONS.map((opt) => (
+                          <option
+                            key={opt}
+                            value={opt}
+                            disabled={opt === 'Nonaktif' && !canEditMaster}
+                          >
+                            {opt}
+                          </option>
+                        ))}
+                      </select>
+                      {canEditMaster && (() => {
+                        const selCounts = hrgaService.getVehicleHistoryCounts(
+                          db,
+                          selectedVehicle.id
+                        );
+                        const selHasHistory = selCounts.totalCount > 0;
+                        const selBreakdown = hrgaService.formatVehicleHistoryBreakdown(selCounts);
+                        const selInactive = selectedVehicle.availabilityStatus === 'Nonaktif';
+                        return (
+                          <>
+                            {selInactive ? (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setLifecycleModal({
+                                    kind: 'reactivate',
+                                    vehicle: selectedVehicle,
+                                  })
+                                }
+                                className="h-8 inline-flex items-center gap-1 px-2.5 rounded border border-emerald-300 bg-white hover:bg-emerald-50 text-xs font-medium text-emerald-800 cursor-pointer"
+                              >
+                                <ArchiveRestore className="w-3.5 h-3.5" />
+                                Aktifkan Kembali
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setLifecycleModal({
+                                    kind: 'deactivate',
+                                    vehicle: selectedVehicle,
+                                  })
+                                }
+                                disabled={selCounts.hasActiveLoan}
+                                title={
+                                  selCounts.hasActiveLoan
+                                    ? 'Selesaikan peminjaman aktif terlebih dahulu'
+                                    : 'Arsipkan unit tanpa menghapus riwayat Control Card'
+                                }
+                                className="h-8 inline-flex items-center gap-1 px-2.5 rounded border border-amber-300 bg-white hover:bg-amber-50 text-xs font-medium text-amber-900 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+                              >
+                                <Archive className="w-3.5 h-3.5" />
+                                Nonaktifkan / Arsipkan
+                              </button>
+                            )}
+                            {selHasHistory ? (
+                              <button
+                                type="button"
+                                disabled
+                                title={`Hapus permanen dikunci karena sudah memiliki riwayat (${selBreakdown}). Gunakan Nonaktifkan / Arsipkan.`}
+                                className="h-8 inline-flex items-center gap-1 px-2.5 rounded border border-slate-200 bg-slate-100 text-xs font-medium text-slate-400 cursor-not-allowed"
+                              >
+                                <Lock className="w-3.5 h-3.5" />
+                                Hapus Permanen
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setLifecycleModal({
+                                    kind: 'delete',
+                                    vehicle: selectedVehicle,
+                                  })
+                                }
+                                className="h-8 inline-flex items-center gap-1 px-2.5 rounded border border-red-200 bg-white hover:bg-red-50 text-xs font-medium text-red-700 cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                Hapus Permanen
+                              </button>
+                            )}
+                          </>
+                        );
+                      })()}
+                    </div>
                   </div>
+                  {selectedVehicle.availabilityStatus === 'Nonaktif' &&
+                    (selectedVehicle.deactivationReason || selectedVehicle.deactivatedBy) && (
+                      <div className="mt-3 px-3 py-2 rounded border border-amber-200 bg-amber-50/80 text-xs text-amber-900">
+                        <strong>Unit Diarsipkan:</strong>{' '}
+                        {selectedVehicle.deactivationReason ?? '-'}
+                        {selectedVehicle.deactivatedBy
+                          ? ` · Oleh ${selectedVehicle.deactivatedBy}`
+                          : ''}
+                        {selectedVehicle.deactivatedAt
+                          ? ` (${new Date(selectedVehicle.deactivatedAt).toLocaleString('id-ID')})`
+                          : ''}
+                      </div>
+                    )}
                 </div>
 
                 {/* Vehicle Logs */}
@@ -1039,6 +1303,53 @@ export function FleetPage() {
                     </div>
                   )}
                 </div>
+
+                {/* Compact Audit Log for Admin & Developer */}
+                {canEditMaster && db.vehicleAuditLogs && db.vehicleAuditLogs.length > 0 && (
+                  <div className="bg-white border border-slate-200 rounded-md overflow-hidden">
+                    <div className="px-5 py-3 border-b border-slate-200 flex items-center justify-between">
+                      <h4 className="text-sm font-semibold text-slate-900">
+                        Audit Log Perubahan Status Armada ({db.vehicleAuditLogs.length})
+                      </h4>
+                    </div>
+                    <div className="divide-y divide-slate-200 text-xs max-h-64 overflow-y-auto">
+                      {db.vehicleAuditLogs.slice(0, 10).map((log) => (
+                        <div
+                          key={log.id}
+                          className="px-5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-1"
+                        >
+                          <div className="min-w-0">
+                            <p className="font-medium text-slate-900">
+                              <span className="font-mono">{log.plateNumber}</span> — {log.brandModel}{' '}
+                              <span
+                                className={`ml-1 inline-flex items-center px-1.5 py-0.5 rounded border text-[10px] font-medium leading-none ${
+                                  log.action === 'Hapus Permanen'
+                                    ? 'bg-red-50 text-red-700 border-red-200'
+                                    : log.action === 'Nonaktifkan'
+                                      ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                      : log.action === 'Edit Data' ||
+                                          log.action === 'Edit Pajak / KIR' ||
+                                          log.action === 'Edit Bangunan'
+                                        ? 'bg-blue-50 text-blue-800 border-blue-200'
+                                        : 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                }`}
+                              >
+                                {log.action}
+                              </span>
+                            </p>
+                            <p className="text-slate-600 mt-0.5">
+                              Alasan: {log.reason} · Oleh:{' '}
+                              <strong className="font-medium">{log.performedBy}</strong>
+                            </p>
+                          </div>
+                          <span className="font-mono tabular-nums text-[11px] text-slate-500 shrink-0">
+                            {new Date(log.timestamp).toLocaleString('id-ID')}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </>
             ) : (
               <div className="bg-white border border-slate-200 rounded-md p-10 text-center text-sm text-slate-500">
@@ -1056,6 +1367,7 @@ export function FleetPage() {
             setControlCardVehicleId(vehId);
             setControlCardMode(mode);
           }}
+          onEditVehicle={canEditMaster ? (veh) => setEditingVehicle(veh) : undefined}
         />
       )}
 
@@ -1432,6 +1744,30 @@ export function FleetPage() {
           vehicle={editingVehicle}
           onClose={() => setEditingVehicle(null)}
           onSave={updateVehicle}
+        />
+      )}
+
+      {canEditMaster && (
+        <VehicleLifecycleModal
+          target={lifecycleModal}
+          historyBreakdown={
+            lifecycleModal
+              ? hrgaService.formatVehicleHistoryBreakdown(
+                  hrgaService.getVehicleHistoryCounts(db, lifecycleModal.vehicle.id)
+                )
+              : undefined
+          }
+          onClose={() => setLifecycleModal(null)}
+          onConfirm={(kind: VehicleLifecycleAction, vehicleId: string, reason: string) => {
+            if (kind === 'deactivate') return deactivateVehicle(vehicleId, reason);
+            if (kind === 'reactivate') return reactivateVehicle(vehicleId, reason);
+            const ok = deleteVehicle(vehicleId, reason);
+            if (ok && selectedVehicleId === vehicleId) {
+              const fallback = db.vehicles.find((v) => v.id !== vehicleId);
+              setSelectedVehicleId(fallback?.id ?? '');
+            }
+            return ok;
+          }}
         />
       )}
     </>

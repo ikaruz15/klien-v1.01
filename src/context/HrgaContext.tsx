@@ -705,6 +705,8 @@ export function HrgaProvider({ children }: { children: ReactNode }) {
       // ID Unit dikunci (read-only) agar seluruh relasi Control Card, servis, audit, dan pajak tetap aman
       const lockedCode = prevVehicle.unitCode;
       const normalizedOldPlate = vehicle.oldPlateNumber?.trim().toUpperCase() || undefined;
+      const normalizedPlanned = vehicle.plannedLocation?.trim() || undefined;
+      const normalizedRemarks = vehicle.placementRemarks?.trim() || undefined;
       const now = new Date().toISOString();
       const updatedVeh: Vehicle = {
         ...vehicle,
@@ -712,6 +714,8 @@ export function HrgaProvider({ children }: { children: ReactNode }) {
         unitCode: lockedCode,
         plateNumber: normalizedPlate,
         oldPlateNumber: normalizedOldPlate,
+        plannedLocation: normalizedPlanned,
+        placementRemarks: normalizedRemarks,
         updatedBy: actorName,
         updatedAt: now,
       };
@@ -721,6 +725,12 @@ export function HrgaProvider({ children }: { children: ReactNode }) {
       if (prevVehicle.brandModel !== updatedVeh.brandModel) changedFields.push(`Merk/Jenis: ${updatedVeh.brandModel}`);
       if (prevVehicle.type !== updatedVeh.type) changedFields.push(`Kategori: ${updatedVeh.type}`);
       if (prevVehicle.assignedUnit !== updatedVeh.assignedUnit) changedFields.push(`Lokasi: ${updatedVeh.assignedUnit}`);
+      if ((prevVehicle.plannedLocation ?? '') !== (updatedVeh.plannedLocation ?? '')) {
+        changedFields.push(`Rencana/Alokasi: ${updatedVeh.plannedLocation || 'Kosong (Cadangan bebas)'}`);
+      }
+      if ((prevVehicle.placementRemarks ?? '') !== (updatedVeh.placementRemarks ?? '')) {
+        changedFields.push(`Remarks: ${updatedVeh.placementRemarks || '-'}`);
+      }
       if (prevVehicle.availabilityStatus !== updatedVeh.availabilityStatus) changedFields.push(`Status: ${updatedVeh.availabilityStatus}`);
       if (prevVehicle.stnkDueDate !== updatedVeh.stnkDueDate) changedFields.push(`STNK Thn: ${updatedVeh.stnkDueDate}`);
       if (prevVehicle.plate5YearDueDate !== updatedVeh.plate5YearDueDate) changedFields.push(`STNK 5 Thn: ${updatedVeh.plate5YearDueDate}`);
@@ -799,6 +809,14 @@ export function HrgaProvider({ children }: { children: ReactNode }) {
 
   const updateVehicleAvailability = useCallback(
     (vehicleId: string, status: VehicleAvailabilityStatus) => {
+      if (status === 'Nonaktif' && !isAdminOrDev(role)) {
+        notify(
+          'warning',
+          'Akses terbatas',
+          'Hanya Admin HRGA atau Developer yang dapat menonaktifkan unit armada.'
+        );
+        return;
+      }
       const veh = db.vehicles.find((v) => v.id === vehicleId);
       if (
         persist((prev) => ({
@@ -815,7 +833,7 @@ export function HrgaProvider({ children }: { children: ReactNode }) {
         );
       }
     },
-    [db.vehicles, notify, persist]
+    [db.vehicles, notify, persist, role]
   );
 
   const deactivateVehicle = useCallback(

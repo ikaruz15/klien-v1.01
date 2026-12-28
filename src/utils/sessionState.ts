@@ -20,6 +20,7 @@ export interface PersistedUiState {
   placementSubTab: 'list' | 'history';
   placementGroupFilter: string;
   placementLocationFilter: string;
+  placementPlannedFilter: string;
   placementCategoryFilter: string;
   placementHolderFilter: string;
   placementOnlyUnverified: boolean;
@@ -59,6 +60,7 @@ const DEFAULT_UI_STATE: PersistedUiState = {
   placementSubTab: 'list',
   placementGroupFilter: 'all',
   placementLocationFilter: 'all',
+  placementPlannedFilter: 'all',
   placementCategoryFilter: 'all',
   placementHolderFilter: 'all',
   placementOnlyUnverified: false,

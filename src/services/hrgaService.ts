@@ -101,7 +101,10 @@ export const hrgaService = {
     serviceCount: number;
     inspectionCount: number;
     loanCount: number;
+    fieldAuditCount: number;
     keyAuditCount: number;
+    taxCount: number;
+    mutationCount: number;
     totalCount: number;
     hasActiveLoan: boolean;
   } {
@@ -111,15 +114,50 @@ export const hrgaService = {
     const loans = db.vehicleLoans.filter((l) => l.vehicleId === vehicleId);
     const loanCount = loans.length;
     const hasActiveLoan = loans.some((l) => l.status === 'Aktif');
+    const fieldAuditCount = (db.fieldAudits ?? []).filter((a) => a.vehicleId === vehicleId).length;
     const keyAuditCount = db.spareKeyLogs.filter((k) => k.vehicleId === vehicleId).length;
+    const taxCount = (db.taxRecords ?? []).filter((t) => t.vehicleId === vehicleId).length;
+    const mutationCount = (db.placementMutations ?? []).filter((m) => m.vehicleId === vehicleId).length;
     return {
       serviceCount,
       inspectionCount,
       loanCount,
+      fieldAuditCount,
       keyAuditCount,
-      totalCount: serviceCount + inspectionCount + loanCount + keyAuditCount,
+      taxCount,
+      mutationCount,
+      totalCount:
+        serviceCount +
+        inspectionCount +
+        loanCount +
+        fieldAuditCount +
+        keyAuditCount +
+        taxCount +
+        mutationCount,
       hasActiveLoan,
     };
+  },
+
+  formatVehicleHistoryBreakdown(counts: {
+    serviceCount: number;
+    inspectionCount: number;
+    loanCount: number;
+    fieldAuditCount: number;
+    keyAuditCount: number;
+    taxCount: number;
+    mutationCount: number;
+  }): string {
+    return [
+      counts.serviceCount > 0 ? `${counts.serviceCount} servis` : '',
+      counts.inspectionCount > 0 ? `${counts.inspectionCount} inspeksi` : '',
+      counts.loanCount > 0 ? `${counts.loanCount} pinjam` : '',
+      counts.fieldAuditCount > 0 ? `${counts.fieldAuditCount} audit lapangan` : '',
+      counts.keyAuditCount > 0 ? `${counts.keyAuditCount} cek kunci` : '',
+      counts.taxCount > 0 ? `${counts.taxCount} pajak/KIR` : '',
+      counts.mutationCount > 0 ? `${counts.mutationCount} mutasi` : '',
+    ]
+      .filter(Boolean)
+      .join(', ');
   },
 
   computeDueAlerts(db: HrgaDatabase): DueAlertItem[] {

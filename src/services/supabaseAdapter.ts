@@ -54,10 +54,12 @@ import {
   saveFieldAuditsCache,
   saveKirTaxEntry,
   saveKirVehicleEntry,
+  saveVehicleExtrasCache,
   type AuditMetaCached,
   type BuildingLocationCachedExtras,
   type CachedFieldAudit,
   type KirCachedFields,
+  type VehicleExtrasCached,
 } from '../utils/fleetExtrasCache';
 
 type DbRow = Record<string, unknown>;
@@ -163,7 +165,9 @@ function isMissingOptionalColumnError(error: { code?: string; message?: string }
   return (
     error.code === '42703' ||
     error.code === 'PGRST204' ||
-    /kir_|updated_by|category_id|condition_status/i.test(String(error.message ?? ''))
+    /kir_|updated_by|category_id|condition_status|planned_location|placement_remarks/i.test(
+      String(error.message ?? '')
+    )
   );
 }
 
@@ -176,6 +180,8 @@ const OPTIONAL_ROW_KEYS_BY_TABLE: Record<string, readonly string[]> = {
     'kir_cost',
     'kir_photo_path',
     'kir_photo_name',
+    'planned_location',
+    'placement_remarks',
     'updated_by',
   ],
   vehicle_tax_records: [
@@ -206,11 +212,13 @@ function vehicleFromRow(
   r: DbRow,
   signedMap: Map<string, string>,
   cachedKir?: KirCachedFields,
-  cachedMeta?: AuditMetaCached
+  cachedMeta?: VehicleExtrasCached
 ): Vehicle {
   const id = String(r.id);
   const hasKirCol = Object.prototype.hasOwnProperty.call(r, 'kir_required');
   const hasUpdatedByCol = Object.prototype.hasOwnProperty.call(r, 'updated_by');
+  const hasPlannedCol = Object.prototype.hasOwnProperty.call(r, 'planned_location');
+  const hasRemarksCol = Object.prototype.hasOwnProperty.call(r, 'placement_remarks');
   const dbKirPhotoPath = optStr(r.kir_photo_path);
   const effectiveKirPhotoPath = hasKirCol ? dbKirPhotoPath : cachedKir?.kirPhotoPath;
   if (effectiveKirPhotoPath) {
@@ -249,6 +257,12 @@ function vehicleFromRow(
     spareKeyLastChecked: optStr(r.spare_key_last_checked)?.slice(0, 10),
     spareKeyCheckedBy: optStr(r.spare_key_checked_by),
     assignedUnit: String(r.assigned_unit ?? 'Belum Ditempatkan'),
+    plannedLocation: hasPlannedCol
+      ? optStr(r.planned_location)
+      : cachedMeta?.plannedLocation,
+    placementRemarks: hasRemarksCol
+      ? optStr(r.placement_remarks)
+      : cachedMeta?.placementRemarks,
     placementStartDate: optStr(r.placement_start_date)?.slice(0, 10),
     placementStatus: optStr(r.placement_status) as PlacementStatus | undefined,
     locationNeedsVerification: Boolean(r.location_needs_verification),
@@ -292,7 +306,12 @@ async function vehicleToRow(v: Vehicle): Promise<DbRow> {
     kirPhotoDataUrl: !kirPhotoPath ? v.kirPhotoDataUrl : undefined,
     kirPhotoName: v.kirPhotoName,
   });
-  saveAuditMetaCache('vehicles', v.id, { updatedBy: v.updatedBy, updatedAt: v.updatedAt });
+  saveVehicleExtrasCache(v.id, {
+    updatedBy: v.updatedBy,
+    updatedAt: v.updatedAt,
+    plannedLocation: v.plannedLocation?.trim() || undefined,
+    placementRemarks: v.placementRemarks?.trim() || undefined,
+  });
   return {
     id: v.id,
     unit_code: v.unitCode,
@@ -320,6 +339,8 @@ async function vehicleToRow(v: Vehicle): Promise<DbRow> {
     spare_key_last_checked: dateOrNull(v.spareKeyLastChecked),
     spare_key_checked_by: nullStr(v.spareKeyCheckedBy),
     assigned_unit: v.assignedUnit || 'Belum Ditempatkan',
+    planned_location: nullStr(v.plannedLocation),
+    placement_remarks: nullStr(v.placementRemarks),
     placement_start_date: dateOrNull(v.placementStartDate),
     placement_status: v.placementStatus ?? 'Aktif',
     location_needs_verification: Boolean(v.locationNeedsVerification),

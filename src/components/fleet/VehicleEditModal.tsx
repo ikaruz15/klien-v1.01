@@ -1,13 +1,16 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Lock, Pencil, Save, ShieldCheck, X } from 'lucide-react';
+import { useHrga } from '../../context/HrgaContext';
 import type {
   SpareKeyState,
   Vehicle,
   VehicleAvailabilityStatus,
   VehicleType,
 } from '../../types/hrga';
+import { buildPlannedLocationOptions } from '../../utils/placement';
 import { CurrencyInput } from '../ui/CurrencyInput';
 import { ImageUploadField } from '../ui/ImageUploadField';
+import { SearchableSelect } from '../ui/SearchableSelect';
 import { formatDateTimeId } from '../../utils/format';
 
 const VEHICLE_TYPES: VehicleType[] = [
@@ -40,8 +43,19 @@ function stateToLegacySpareKeyStatus(state: SpareKeyState): Vehicle['spareKeySta
 }
 
 export function VehicleEditModal({ vehicle, onClose, onSave }: VehicleEditModalProps) {
+  const { db } = useHrga();
   const [form, setForm] = useState<Vehicle | null>(vehicle);
   const [error, setError] = useState<string | null>(null);
+
+  const plannedLocationOptions = useMemo(
+    () =>
+      buildPlannedLocationOptions(
+        db.placementLocations ?? [],
+        db.locations ?? [],
+        form?.plannedLocation
+      ).map((name) => ({ value: name, label: name })),
+    [db.placementLocations, db.locations, form?.plannedLocation]
+  );
 
   useEffect(() => {
     setForm(vehicle ? { ...vehicle } : null);
@@ -102,6 +116,8 @@ export function VehicleEditModal({ vehicle, onClose, onSave }: VehicleEditModalP
       bpkbLocation: form.bpkbLocation?.trim() || undefined,
       karoseriNotes: form.karoseriNotes?.trim() || undefined,
       assignedUnit: form.assignedUnit.trim() || 'Belum Ditempatkan',
+      plannedLocation: form.plannedLocation?.trim() || undefined,
+      placementRemarks: form.placementRemarks?.trim() || undefined,
       spareKeyStatus: stateToLegacySpareKeyStatus(form.spareKeyState),
       spareKeyLocation: form.spareKeyLocation.trim() || 'Brankas HRGA',
       notes: form.notes?.trim() || undefined,
@@ -332,11 +348,43 @@ export function VehicleEditModal({ vehicle, onClose, onSave }: VehicleEditModalP
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Lokasi Terkini</label>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Lokasi Terkini (Fisik Unit)
+                </label>
                 <input
                   type="text"
                   value={form.assignedUnit}
                   onChange={(e) => setField('assignedUnit', e.target.value)}
+                  className="w-full h-10 px-3 rounded-md border border-slate-300 bg-white text-sm focus:outline-none focus:ring-2 focus:ring-blue-800/20 focus:border-blue-800"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Alokasi / Rencana Penempatan (Home Branch)
+                </label>
+                <SearchableSelect
+                  options={plannedLocationOptions}
+                  value={form.plannedLocation ?? ''}
+                  onChange={(val) => setField('plannedLocation', val || undefined)}
+                  placeholder="Cadangan bebas (opsional)"
+                  searchPlaceholder="Cari cabang / dapur..."
+                  clearable
+                  clearValue=""
+                  clearLabel="Kosongkan (unit cadangan bebas)"
+                />
+                <p className="text-[10px] text-slate-400 mt-1">
+                  Terpisah dari lokasi fisik saat ini (berguna saat unit di Pool/Garasi/Karoseri).
+                </p>
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Remarks / Catatan Penempatan (Opsional)
+                </label>
+                <input
+                  type="text"
+                  value={form.placementRemarks ?? ''}
+                  onChange={(e) => setField('placementRemarks', e.target.value)}
+                  placeholder="Contoh: Unit milik Dapur Candi 1, parkir sementara di Pool menunggu karoseri selesai"
                   className="w-full h-10 px-3 rounded-md border border-slate-300 bg-white text-sm focus:outline-none focus:ring-2 focus:ring-blue-800/20 focus:border-blue-800"
                 />
               </div>

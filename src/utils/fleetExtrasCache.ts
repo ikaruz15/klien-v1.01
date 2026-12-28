@@ -136,10 +136,15 @@ export interface AuditMetaCached {
   updatedAt?: string;
 }
 
+export interface VehicleExtrasCached extends AuditMetaCached {
+  plannedLocation?: string;
+  placementRemarks?: string;
+}
+
 interface MasterExtrasCacheStore {
   locations: Record<string, BuildingLocationCachedExtras>;
   categories: Record<string, AuditMetaCached>;
-  vehicles: Record<string, AuditMetaCached>;
+  vehicles: Record<string, VehicleExtrasCached>;
   taxes: Record<string, AuditMetaCached>;
 }
 
@@ -178,6 +183,19 @@ export function saveBuildingLocationExtras(id: string, entry: BuildingLocationCa
   writeMasterExtrasStore(store);
 }
 
+export function saveVehicleExtrasCache(id: string, entry: VehicleExtrasCached): void {
+  if (!id) return;
+  const store = readMasterExtrasStore();
+  const prev = store.vehicles[id];
+  store.vehicles[id] = {
+    updatedBy: entry.updatedBy ?? prev?.updatedBy,
+    updatedAt: entry.updatedAt ?? prev?.updatedAt,
+    plannedLocation: entry.plannedLocation,
+    placementRemarks: entry.placementRemarks,
+  };
+  writeMasterExtrasStore(store);
+}
+
 export function saveAuditMetaCache(
   kind: 'categories' | 'vehicles' | 'taxes',
   id: string,
@@ -186,6 +204,7 @@ export function saveAuditMetaCache(
   if (!id || (!meta.updatedBy && !meta.updatedAt)) return;
   const store = readMasterExtrasStore();
   store[kind][id] = {
+    ...store[kind][id],
     updatedBy: meta.updatedBy ?? store[kind][id]?.updatedBy,
     updatedAt: meta.updatedAt ?? store[kind][id]?.updatedAt,
   };
