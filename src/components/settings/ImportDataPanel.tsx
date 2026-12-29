@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Download,
   FileSpreadsheet,
+  Loader2,
   Upload,
   X,
 } from 'lucide-react';
@@ -36,6 +37,7 @@ export function ImportDataPanel() {
   const [mapping, setMapping] = useState<Record<string, string>>({});
   const [locationOverrides, setLocationOverrides] = useState<Record<string, string>>({});
   const [parsing, setParsing] = useState(false);
+  const [committing, setCommitting] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
   const [lastReport, setLastReport] = useState<ImportExceptionReport | null>(null);
 
@@ -138,40 +140,33 @@ export function ImportDataPanel() {
     }
   }
 
-  function handleConfirmImport() {
-    if (!evaluatedRows || !rawData) return;
-    const summary = commitImport(datasetType, evaluatedRows, duplicatePolicy, {
-      fileName,
-      datasetLabel: activeMeta.label,
-      unmappedColumns: unmappedHeaders,
-    });
-    if (!summary) return;
+  async function handleConfirmImport() {
+    if (!evaluatedRows || !rawData || committing) return;
+    setCommitting(true);
+    try {
+      const result = await commitImport(datasetType, evaluatedRows, duplicatePolicy, {
+        fileName,
+        datasetLabel: activeMeta.label,
+        unmappedColumns: unmappedHeaders,
+      });
+      if (!result) return;
 
-    const exceptionRows = evaluatedRows
-      .filter((r) => r.status === 'error' || (r.status === 'duplicate' && duplicatePolicy === 'skip'))
-      .map((r) => ({
-        rowNumber: r.rowNumber,
-        status: r.status as 'error' | 'duplicate',
-        reason:
-          r.status === 'error'
-            ? r.errors.join('; ')
-            : `Duplikat (${r.duplicateKey ?? '-'}) — dilewati sesuai pilihan Skip`,
-        raw: r.raw,
-      }));
+      const report: ImportExceptionReport = {
+        generatedAt: new Date().toISOString(),
+        datasetType,
+        datasetLabel: activeMeta.label,
+        fileName,
+        unmappedHeaders,
+        appendedToNotes: appendUnmappedToNotes,
+        summary: result.summary,
+        exceptionRows: result.exceptionRows,
+      };
 
-    const report: ImportExceptionReport = {
-      generatedAt: new Date().toISOString(),
-      datasetType,
-      datasetLabel: activeMeta.label,
-      fileName,
-      unmappedHeaders,
-      appendedToNotes: appendUnmappedToNotes,
-      summary,
-      exceptionRows,
-    };
-
-    setLastReport(report);
-    handleClearFile();
+      setLastReport(report);
+      handleClearFile();
+    } finally {
+      setCommitting(false);
+    }
   }
 
   const validCount = evaluatedRows?.filter((r) => r.status === 'valid').length ?? 0;
@@ -649,16 +644,26 @@ export function ImportDataPanel() {
 
           <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2">
             <p className="text-xs text-slate-600">
-              Setelah import, Laporan Pengecualian (kolom tak dikenal &amp; baris gagal) otomatis tampil dan siap diunduh.
+              Mode Update mencocokkan ID Unit (<span className="font-mono">unit_code</span> /{' '}
+              <span className="font-mono">id</span>) atau Nopol Aktif; baris yang bentrok diisolasi ke Exception Report tanpa membatalkan baris valid lainnya.
             </p>
             <button
               type="button"
-              disabled={!canCommit}
+              disabled={!canCommit || committing}
               onClick={handleConfirmImport}
               className="inline-flex items-center gap-1.5 px-5 py-2 rounded-md bg-blue-800 hover:bg-blue-900 disabled:bg-slate-300 text-white text-sm font-medium cursor-pointer disabled:cursor-not-allowed"
             >
-              <Upload className="w-4 h-4" />
-              Konfirmasi &amp; Import
+              {committing ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  Menyimpan...
+                </>
+              ) : (
+                <>
+                  <Upload className="w-4 h-4" />
+                  Konfirmasi &amp; Import
+                </>
+              )}
             </button>
           </div>
         </section>

@@ -38,7 +38,9 @@ import {
   applyImportRows,
   type DuplicatePolicy,
   type ImportApplySummary,
+  type ImportCommitResult,
   type ImportDatasetType,
+  type ImportExceptionRow,
   type ParsedImportRow,
 } from '../services/importExportService';
 import { generateId, getTodayIsoDate } from '../utils/format';
@@ -204,7 +206,7 @@ interface HrgaContextValue {
     rows: ParsedImportRow[],
     duplicatePolicy: DuplicatePolicy,
     meta?: { fileName: string; datasetLabel: string; unmappedColumns: string[] }
-  ) => ImportApplySummary | null;
+  ) => Promise<ImportCommitResult | null>;
   // Settings & Developer Console
   updateSettings: (settings: AppSettings) => void;
   updateDeveloperConnectionSettings: (patch: {
@@ -2300,20 +2302,194 @@ export function HrgaProvider({ children }: { children: ReactNode }) {
 
   // Import Excel/CSV
   const commitImport = useCallback(
-    (
+    async (
       datasetType: ImportDatasetType,
       rows: ParsedImportRow[],
       duplicatePolicy: DuplicatePolicy,
       meta?: { fileName: string; datasetLabel: string; unmappedColumns: string[] }
-    ): ImportApplySummary | null => {
+    ): Promise<ImportCommitResult | null> => {
       if (!isAdminOrDev(role)) {
         notify('warning', 'Akses terbatas', 'Import database hanya tersedia pada Mode Admin HRGA.');
         return null;
       }
-      let summaryResult: ImportApplySummary | null = null;
-      const ok = persist((prev) => {
-        const res = applyImportRows(prev, datasetType, rows, duplicatePolicy, actorName);
-        summaryResult = res.summary;
+
+      const emitImportToast = (s: ImportApplySummary) => {
+        if (s.inserted + s.updated > 0 && s.errors === 0) {
+          notify(
+            'success',
+            'Import data selesai',
+            `Berhasil menambahkan ${s.inserted} data, memperbarui ${s.updated}, melewati ${s.skipped}.`
+          );
+        } else if (s.inserted + s.updated > 0 && s.errors > 0) {
+          notify(
+            'warning',
+            'Import selesai sebagian',
+            `+${s.inserted} baru, ~${s.updated} diperbarui, ${s.skipped} dilewati, dan ${s.errors} baris diisolasi ke Exception Report tanpa membatalkan baris valid.`
+          );
+        } else if (s.errors > 0) {
+          notify(
+            'error',
+            'Tidak ada baris tersimpan',
+            `${s.errors} baris gagal/bentrok dan dicatat di Exception Report.`
+          );
+        } else {
+          notify(
+            'info',
+            'Tidak ada perubahan baru',
+            `${s.skipped} baris dilewati sesuai kebijakan duplikat.`
+          );
+        }
+      };
+
+      // Local sandbox mode
+      if (!isCloudMode) {
+        let result: ImportCommitResult | null = null;
+        const ok = persist((prev) => {
+          const res = applyImportRows(prev, datasetType, rows, duplicatePolicy, actorName);
+          result = { summary: res.summary, exceptionRows: res.exceptionRows };
+          const auditEntry: ImportAuditLog = {
+            id: generateId('IMP'),
+            timestamp: new Date().toISOString(),
+            datasetType,
+            datasetLabel: meta?.datasetLabel ?? datasetType,
+            fileName: meta?.fileName ?? 'file-import',
+            inserted: res.summary.inserted,
+            updated: res.summary.updated,
+            skipped: res.summary.skipped,
+            errors: res.summary.errors,
+            unmappedColumns: meta?.unmappedColumns ?? [],
+            importedBy: actorName,
+          };
+          return {
+            ...res.nextDb,
+            importLogs: [auditEntry, ...(prev.importLogs ?? [])].slice(0, 100),
+          };
+        });
+        if (ok && result) {
+          emitImportToast((result as ImportCommitResult).summary);
+        }
+        return result;
+      }
+
+      // Supabase Cloud mode
+      if (!session?.user) {
+        notify('error', 'Belum login', 'Silakan masuk terlebih dahulu sebelum melakukan import.');
+        return null;
+      }
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        notify(
+          'error',
+          'Tidak Ada Koneksi Internet',
+          'Import dibatalkan agar data lokal tetap konsisten dengan Supabase Cloud.'
+        );
+        return null;
+      }
+
+      inFlightSyncCountRef.current += 1;
+      setIsSyncing(true);
+      try {
+        // Wait for any earlier queued syncs so snapshot is consistent
+        await syncQueueRef.current;
+
+        if (datasetType === 'vehicles') {
+          const freshVehicles = await hrgaService.fetchCloudVehiclesFresh();
+          const baseSnapshot: HrgaDatabase = {
+            ...dbRef.current,
+            vehicles: freshVehicles,
+          };
+          const res = applyImportRows(
+            baseSnapshot,
+            'vehicles',
+            rows,
+            duplicatePolicy,
+            actorName
+          );
+
+          const cloudRes =
+            res.vehicleChanges.length > 0
+              ? await hrgaService.commitCloudVehicleImport(res.vehicleChanges, duplicatePolicy)
+              : {
+                  insertedVehicles: [] as Vehicle[],
+                  updatedVehicles: [] as Vehicle[],
+                  skippedRows: [] as Array<{ rowNumber: number; raw: Record<string, unknown>; reason: string }>,
+                  failedRows: [] as Array<{ rowNumber: number; raw: Record<string, unknown>; reason: string }>,
+                };
+
+          const allExceptions: ImportExceptionRow[] = [
+            ...res.exceptionRows,
+            ...cloudRes.skippedRows.map((r) => ({
+              rowNumber: r.rowNumber,
+              status: 'duplicate' as const,
+              reason: r.reason,
+              raw: r.raw,
+            })),
+            ...cloudRes.failedRows.map((r) => ({
+              rowNumber: r.rowNumber,
+              status: 'error' as const,
+              reason: r.reason,
+              raw: r.raw,
+            })),
+          ].sort((a, b) => a.rowNumber - b.rowNumber);
+
+          const finalSummary: ImportApplySummary = {
+            inserted: cloudRes.insertedVehicles.length,
+            updated: cloudRes.updatedVehicles.length,
+            skipped: res.summary.skipped + cloudRes.skippedRows.length,
+            errors: res.summary.errors + cloudRes.failedRows.length,
+          };
+
+          // Merge committed changes into live vehicles while preserving all relations
+          const vehicleMap = new Map(freshVehicles.map((v) => [v.id, v]));
+          for (const v of cloudRes.updatedVehicles) vehicleMap.set(v.id, v);
+          for (const v of cloudRes.insertedVehicles) vehicleMap.set(v.id, v);
+          const committedVehicles = Array.from(vehicleMap.values()).sort((a, b) =>
+            (a.unitCode || '').localeCompare(b.unitCode || '')
+          );
+
+          // Record import audit log ONLY AFTER Supabase commit succeeded
+          const auditEntry: ImportAuditLog = {
+            id: generateId('IMP'),
+            timestamp: new Date().toISOString(),
+            datasetType,
+            datasetLabel: meta?.datasetLabel ?? datasetType,
+            fileName: meta?.fileName ?? 'file-import',
+            inserted: finalSummary.inserted,
+            updated: finalSummary.updated,
+            skipped: finalSummary.skipped,
+            errors: finalSummary.errors,
+            unmappedColumns: meta?.unmappedColumns ?? [],
+            importedBy: actorName,
+          };
+
+          let auditSaved = false;
+          if (finalSummary.inserted + finalSummary.updated > 0) {
+            try {
+              await hrgaService.appendCloudImportAuditLog(auditEntry);
+              auditSaved = true;
+            } catch {
+              auditSaved = false;
+            }
+          }
+
+          const nextState: HrgaDatabase = {
+            ...dbRef.current,
+            vehicles: committedVehicles,
+            importLogs: auditSaved
+              ? [auditEntry, ...(dbRef.current.importLogs ?? [])].slice(0, 100)
+              : dbRef.current.importLogs ?? [],
+          };
+          dbRef.current = nextState;
+          setDb(nextState);
+          setCloudError(null);
+          emitImportToast(finalSummary);
+          return { summary: finalSummary, exceptionRows: allExceptions };
+        }
+
+        // Other datasets: sync data FIRST, then append import audit log ONLY on success
+        const prevSnapshot = dbRef.current;
+        const res = applyImportRows(prevSnapshot, datasetType, rows, duplicatePolicy, actorName);
+        await hrgaService.syncCloudDiff(prevSnapshot, res.nextDb, actorName);
+
         const auditEntry: ImportAuditLog = {
           id: generateId('IMP'),
           timestamp: new Date().toISOString(),
@@ -2327,22 +2503,42 @@ export function HrgaProvider({ children }: { children: ReactNode }) {
           unmappedColumns: meta?.unmappedColumns ?? [],
           importedBy: actorName,
         };
-        return {
+        let auditSaved = false;
+        if (res.summary.inserted + res.summary.updated > 0) {
+          try {
+            await hrgaService.appendCloudImportAuditLog(auditEntry);
+            auditSaved = true;
+          } catch {
+            auditSaved = false;
+          }
+        }
+        const nextState: HrgaDatabase = {
           ...res.nextDb,
-          importLogs: [auditEntry, ...(prev.importLogs ?? [])].slice(0, 100),
+          importLogs: auditSaved
+            ? [auditEntry, ...(prevSnapshot.importLogs ?? [])].slice(0, 100)
+            : prevSnapshot.importLogs ?? [],
         };
-      });
-      if (ok && summaryResult) {
-        const s: ImportApplySummary = summaryResult;
-        notify(
-          'success',
-          'Import data selesai',
-          `Berhasil menambahkan ${s.inserted} data, memperbarui ${s.updated}, melewati ${s.skipped}${s.errors > 0 ? `, ${s.errors} baris error diabaikan.` : '.'}`
-        );
+        dbRef.current = nextState;
+        setDb(nextState);
+        setCloudError(null);
+        emitImportToast(res.summary);
+        return { summary: res.summary, exceptionRows: res.exceptionRows };
+      } catch (err) {
+        const message =
+          err instanceof Error
+            ? err.message
+            : 'Gagal menyimpan import ke Supabase Cloud.';
+        setCloudError(message);
+        notify('error', 'Import Gagal', message);
+        return null;
+      } finally {
+        inFlightSyncCountRef.current = Math.max(0, inFlightSyncCountRef.current - 1);
+        if (inFlightSyncCountRef.current === 0) {
+          setIsSyncing(false);
+        }
       }
-      return summaryResult;
     },
-    [actorName, notify, persist, role]
+    [actorName, isCloudMode, notify, persist, role, session?.user]
   );
 
   const appendSystemAuditLog = useCallback(

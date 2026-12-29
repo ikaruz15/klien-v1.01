@@ -423,6 +423,25 @@ export interface ImportApplySummary {
   errors: number;
 }
 
+export interface ImportExceptionRow {
+  rowNumber: number;
+  status: 'error' | 'duplicate';
+  reason: string;
+  raw: Record<string, unknown>;
+}
+
+export interface ImportCommitResult {
+  summary: ImportApplySummary;
+  exceptionRows: ImportExceptionRow[];
+}
+
+export interface VehicleImportChange {
+  rowNumber: number;
+  raw: Record<string, unknown>;
+  vehicle: Vehicle;
+  action: 'insert' | 'update';
+}
+
 export interface ImportExceptionReport {
   generatedAt: string;
   datasetType: ImportDatasetType;
@@ -431,12 +450,41 @@ export interface ImportExceptionReport {
   unmappedHeaders: string[];
   appendedToNotes: boolean;
   summary: ImportApplySummary;
-  exceptionRows: Array<{
-    rowNumber: number;
-    status: 'error' | 'duplicate';
-    reason: string;
-    raw: Record<string, unknown>;
-  }>;
+  exceptionRows: ImportExceptionRow[];
+}
+
+function normalizeUnitCode(val: unknown): string {
+  return String(val ?? '').trim().toUpperCase();
+}
+
+function findVehicleMatchIndex(
+  vehicles: Vehicle[],
+  unitCodeRaw: string,
+  plateRaw: string,
+  oldPlateRaw = ''
+): number {
+  const code = normalizeUnitCode(unitCodeRaw);
+  if (code) {
+    const byCode = vehicles.findIndex((v) => normalizeUnitCode(v.unitCode) === code);
+    if (byCode >= 0) return byCode;
+    const byId = vehicles.findIndex((v) => normalizeUnitCode(v.id) === code);
+    if (byId >= 0) return byId;
+  }
+  const p = normPlate(plateRaw);
+  if (p) {
+    const byPlate = vehicles.findIndex((v) => normPlate(v.plateNumber) === p);
+    if (byPlate >= 0) return byPlate;
+    const byOld = vehicles.findIndex((v) => v.oldPlateNumber && normPlate(v.oldPlateNumber) === p);
+    if (byOld >= 0) return byOld;
+  }
+  const op = normPlate(oldPlateRaw);
+  if (op) {
+    const byOld = vehicles.findIndex((v) => v.oldPlateNumber && normPlate(v.oldPlateNumber) === op);
+    if (byOld >= 0) return byOld;
+    const byPlate = vehicles.findIndex((v) => normPlate(v.plateNumber) === op);
+    if (byPlate >= 0) return byPlate;
+  }
+  return -1;
 }
 
 function normalizeHeaderToken(h: string): string {
@@ -760,14 +808,17 @@ export function evaluateMappedRows(
   const existingPlateMap = new Map<string, Vehicle>();
   const existingOldPlateMap = new Map<string, Vehicle>();
   const existingUnitCodeMap = new Map<string, Vehicle>();
+  const existingVehicleIdMap = new Map<string, Vehicle>();
   for (const v of db.vehicles) {
     existingPlateMap.set(normPlate(v.plateNumber), v);
     if (v.oldPlateNumber) existingOldPlateMap.set(normPlate(v.oldPlateNumber), v);
-    if (v.unitCode) existingUnitCodeMap.set(v.unitCode.trim().toUpperCase(), v);
+    if (v.unitCode) existingUnitCodeMap.set(normalizeUnitCode(v.unitCode), v);
+    if (v.id) existingVehicleIdMap.set(normalizeUnitCode(v.id), v);
   }
   const resolveVehicle = (unitCodeRaw: string, plateRaw: string, oldPlateRaw = ''): Vehicle | undefined => {
-    const code = unitCodeRaw.trim().toUpperCase();
+    const code = normalizeUnitCode(unitCodeRaw);
     if (code && existingUnitCodeMap.has(code)) return existingUnitCodeMap.get(code);
+    if (code && existingVehicleIdMap.has(code)) return existingVehicleIdMap.get(code);
     const p = normPlate(plateRaw);
     if (p && existingPlateMap.has(p)) return existingPlateMap.get(p);
     if (p && existingOldPlateMap.has(p)) return existingOldPlateMap.get(p);
@@ -811,7 +862,7 @@ export function evaluateMappedRows(
     const extraNotes = buildExtraNotes(raw, unmappedHeaders, appendUnmappedToNotes);
 
     if (datasetType === 'vehicles') {
-      const unitCode = normalizeStr(getField(raw, 'id_unit')).toUpperCase();
+      const unitCode = normalizeUnitCode(getField(raw, 'id_unit'));
       const plate = normPlate(normalizeStr(getField(raw, 'nopol_aktif')));
       const oldPlate = normPlate(normalizeStr(getField(raw, 'nopol_lama')));
       const brandModel = normalizeStr(getField(raw, 'merk_tipe'));
@@ -838,13 +889,19 @@ export function evaluateMappedRows(
       const locResolution = resolveImportedLocation(rawLocation);
 
       const matched = resolveVehicle(unitCode, plate, oldPlate);
+      const plateOwner = plate ? existingPlateMap.get(plate) : undefined;
+      if (matched && plateOwner && plateOwner.id !== matched.id) {
+        errors.push(
+          `Bentrok Nopol Aktif "${plate}" sudah terdaftar pada unit ${plateOwner.unitCode || plateOwner.id}`
+        );
+      }
       const duplicate = Boolean(matched);
       return {
         rowNumber,
         raw,
         status: errors.length > 0 ? 'error' : duplicate ? 'duplicate' : 'valid',
         errors,
-        duplicateKey: unitCode || plate,
+        duplicateKey: matched ? matched.unitCode || matched.id : unitCode || plate,
         summary: `${unitCode || '(auto)'} · ${plate || '-'} · ${brandModel || '-'}${locResolution.matchNote ? ` · [${locResolution.matchNote}]` : ''}`,
         normalized: {
           unitCode,
@@ -1155,12 +1212,20 @@ export function applyImportRows(
   rows: ParsedImportRow[],
   duplicatePolicy: DuplicatePolicy,
   actorName: string
-): { nextDb: HrgaDatabase; summary: ImportApplySummary } {
+): {
+  nextDb: HrgaDatabase;
+  summary: ImportApplySummary;
+  exceptionRows: ImportExceptionRow[];
+  vehicleChanges: VehicleImportChange[];
+} {
   const nowIso = new Date().toISOString();
   let inserted = 0;
   let updated = 0;
   let skipped = 0;
   let errors = 0;
+  const exceptionRows: ImportExceptionRow[] = [];
+  const vehicleChanges: VehicleImportChange[] = [];
+  const vehicleChangeIdxById = new Map<string, number>();
 
   let vehicles = [...prev.vehicles];
   let taxRecords = [...(prev.taxRecords ?? [])];
@@ -1174,7 +1239,7 @@ export function applyImportRows(
   const getNextUnitCode = () => {
     let maxNum = 0;
     for (const v of vehicles) {
-      const m = v.unitCode?.match(/^GA-(\d+)$/i);
+      const m = normalizeUnitCode(v.unitCode).match(/^GA-(\d+)$/);
       if (m) {
         const num = Number.parseInt(m[1], 10);
         if (Number.isFinite(num) && num > maxNum) maxNum = num;
@@ -1186,25 +1251,32 @@ export function applyImportRows(
   for (const row of rows) {
     if (row.status === 'error') {
       errors += 1;
+      exceptionRows.push({
+        rowNumber: row.rowNumber,
+        status: 'error',
+        reason: row.errors.join('; ') || 'Validasi baris gagal',
+        raw: row.raw,
+      });
       continue;
     }
     if (row.status === 'duplicate' && duplicatePolicy === 'skip') {
       skipped += 1;
+      exceptionRows.push({
+        rowNumber: row.rowNumber,
+        status: 'duplicate',
+        reason: `Duplikat (${row.duplicateKey ?? '-'}) — dilewati sesuai pilihan Skip`,
+        raw: row.raw,
+      });
       continue;
     }
 
     const n = row.normalized;
 
     if (datasetType === 'vehicles') {
-      const unitCodeRaw = String(n.unitCode || '').trim().toUpperCase();
+      const unitCodeRaw = normalizeUnitCode(n.unitCode);
       const plate = normPlate(String(n.plateNumber));
       const oldPlate = n.oldPlateNumber ? normPlate(String(n.oldPlateNumber)) : '';
-      const idx = vehicles.findIndex((v) => {
-        if (unitCodeRaw && v.unitCode?.toUpperCase() === unitCodeRaw) return true;
-        if (normPlate(v.plateNumber) === plate) return true;
-        if (oldPlate && v.oldPlateNumber && normPlate(v.oldPlateNumber) === oldPlate) return true;
-        return false;
-      });
+      const idx = findVehicleMatchIndex(vehicles, unitCodeRaw, plate, oldPlate);
       const spareKeyState = n.spareKeyState as SpareKeyState;
       const spareKeyStatus =
         spareKeyState === 'Ada'
@@ -1212,20 +1284,136 @@ export function applyImportRows(
           : spareKeyState === 'Tidak Ada'
             ? 'Dipinjam'
             : 'Tidak Ada';
+
       if (idx >= 0) {
-        vehicles[idx] = {
-          ...vehicles[idx],
-          ...(n as Partial<Vehicle>),
-          unitCode: unitCodeRaw || vehicles[idx].unitCode || getNextUnitCode(),
-          plateNumber: plate || vehicles[idx].plateNumber,
-          oldPlateNumber: oldPlate || vehicles[idx].oldPlateNumber,
-          plannedLocation: (n.plannedLocation as string | undefined) ?? vehicles[idx].plannedLocation,
-          placementRemarks: (n.placementRemarks as string | undefined) ?? vehicles[idx].placementRemarks,
+        const existing = vehicles[idx];
+        const existingCode = existing.unitCode || existing.id;
+        if (duplicatePolicy === 'skip') {
+          skipped += 1;
+          exceptionRows.push({
+            rowNumber: row.rowNumber,
+            status: 'duplicate',
+            reason: `Duplikat (${existingCode}) ditemukan di database — dilewati sesuai pilihan Skip`,
+            raw: row.raw,
+          });
+          continue;
+        }
+
+        // Isolate unique constraint conflicts on plate_number with a different unit
+        if (plate) {
+          const plateConflictIdx = vehicles.findIndex(
+            (v, vIdx) => vIdx !== idx && normPlate(v.plateNumber) === plate
+          );
+          if (plateConflictIdx >= 0) {
+            errors += 1;
+            const conflictVeh = vehicles[plateConflictIdx];
+            exceptionRows.push({
+              rowNumber: row.rowNumber,
+              status: 'error',
+              reason: `Bentrok Nopol Aktif "${plate}" dengan unit ${conflictVeh.unitCode || conflictVeh.id} — baris diisolasi tanpa membatalkan baris lain.`,
+              raw: row.raw,
+            });
+            continue;
+          }
+        }
+
+        const nextUnitCode = unitCodeRaw || existing.unitCode || getNextUnitCode();
+        // Check unit_code collision with a different existing unit
+        const codeConflictIdx = vehicles.findIndex(
+          (v, vIdx) =>
+            vIdx !== idx && normalizeUnitCode(v.unitCode) === normalizeUnitCode(nextUnitCode)
+        );
+        if (codeConflictIdx >= 0) {
+          errors += 1;
+          const conflictVeh = vehicles[codeConflictIdx];
+          exceptionRows.push({
+            rowNumber: row.rowNumber,
+            status: 'error',
+            reason: `Bentrok ID Unit "${nextUnitCode}" dengan unit lain (${conflictVeh.plateNumber}) — baris diisolasi tanpa membatalkan baris lain.`,
+            raw: row.raw,
+          });
+          continue;
+        }
+
+        const updatedVehicle: Vehicle = {
+          ...existing,
+          id: existing.id, // Always preserve PK so Control Card, logs, tax/KIR & audit FKs remain intact
+          unitCode: nextUnitCode,
+          plateNumber: plate || existing.plateNumber,
+          oldPlateNumber: oldPlate || existing.oldPlateNumber,
+          brandModel: (n.brandModel as string) || existing.brandModel,
+          type: (n.type as VehicleType) || existing.type,
+          bodyType: (n.bodyType as string | undefined) ?? existing.bodyType,
+          year: Number.isFinite(Number(n.year)) ? Number(n.year) : existing.year,
+          color: (n.color as string | undefined) ?? existing.color,
+          chassisNumber: (n.chassisNumber as string | undefined) ?? existing.chassisNumber,
+          engineNumber: (n.engineNumber as string | undefined) ?? existing.engineNumber,
+          ownerEntity: (n.ownerEntity as string | undefined) ?? existing.ownerEntity,
+          assetHolder: (n.assetHolder as string | undefined) ?? existing.assetHolder,
+          bpkbNumber: (n.bpkbNumber as string | undefined) ?? existing.bpkbNumber,
+          bpkbLocation: (n.bpkbLocation as string | undefined) ?? existing.bpkbLocation,
+          karoseriNotes: (n.karoseriNotes as string | undefined) ?? existing.karoseriNotes,
+          stnkDueDate: (n.stnkDueDate as string) || existing.stnkDueDate,
+          plate5YearDueDate: (n.plate5YearDueDate as string) || existing.plate5YearDueDate,
+          lastOdometerKm: Number.isFinite(Number(n.lastOdometerKm))
+            ? Number(n.lastOdometerKm)
+            : existing.lastOdometerKm,
+          availabilityStatus:
+            (n.availabilityStatus as VehicleAvailabilityStatus) || existing.availabilityStatus,
           spareKeyStatus,
+          spareKeyState,
+          spareKeyLocation: (n.spareKeyLocation as string) || existing.spareKeyLocation,
+          assignedUnit: (n.assignedUnit as string) || existing.assignedUnit,
+          plannedLocation:
+            (n.plannedLocation as string | undefined) ?? existing.plannedLocation,
+          placementRemarks:
+            (n.placementRemarks as string | undefined) ?? existing.placementRemarks,
+          locationNeedsVerification: Boolean(n.locationNeedsVerification),
+          rawImportedLocation: n.rawImportedLocation as string | undefined,
+          notes:
+            n.notes === '-' || n.notes === undefined
+              ? existing.notes
+              : (n.notes as string),
+          updatedBy: actorName,
+          updatedAt: nowIso,
         };
-        updated += 1;
+        vehicles[idx] = updatedVehicle;
+
+        const existingChangePos = vehicleChangeIdxById.get(updatedVehicle.id);
+        if (existingChangePos !== undefined) {
+          vehicleChanges[existingChangePos] = {
+            ...vehicleChanges[existingChangePos],
+            rowNumber: row.rowNumber,
+            raw: row.raw,
+            vehicle: updatedVehicle,
+          };
+        } else {
+          vehicleChangeIdxById.set(updatedVehicle.id, vehicleChanges.length);
+          vehicleChanges.push({
+            rowNumber: row.rowNumber,
+            raw: row.raw,
+            vehicle: updatedVehicle,
+            action: 'update',
+          });
+          updated += 1;
+        }
       } else {
-        vehicles.push({
+        // Isolate plate conflict before attempting insert
+        if (plate) {
+          const plateConflictIdx = vehicles.findIndex((v) => normPlate(v.plateNumber) === plate);
+          if (plateConflictIdx >= 0) {
+            errors += 1;
+            const conflictVeh = vehicles[plateConflictIdx];
+            exceptionRows.push({
+              rowNumber: row.rowNumber,
+              status: 'error',
+              reason: `Bentrok Nopol Aktif "${plate}" dengan unit ${conflictVeh.unitCode || conflictVeh.id} — baris diisolasi tanpa membatalkan baris lain.`,
+              raw: row.raw,
+            });
+            continue;
+          }
+        }
+        const newVehicle: Vehicle = {
           id: generateId('VEH'),
           unitCode: unitCodeRaw || getNextUnitCode(),
           plateNumber: plate,
@@ -1257,6 +1445,16 @@ export function applyImportRows(
           locationNeedsVerification: Boolean(n.locationNeedsVerification),
           rawImportedLocation: n.rawImportedLocation as string | undefined,
           notes: n.notes === '-' ? undefined : (n.notes as string | undefined),
+          updatedBy: actorName,
+          updatedAt: nowIso,
+        };
+        vehicles.push(newVehicle);
+        vehicleChangeIdxById.set(newVehicle.id, vehicleChanges.length);
+        vehicleChanges.push({
+          rowNumber: row.rowNumber,
+          raw: row.raw,
+          vehicle: newVehicle,
+          action: 'insert',
         });
         inserted += 1;
       }
@@ -1481,6 +1679,8 @@ export function applyImportRows(
       buildingTickets,
     },
     summary: { inserted, updated, skipped, errors },
+    exceptionRows,
+    vehicleChanges,
   };
 }
 

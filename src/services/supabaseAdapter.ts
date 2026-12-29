@@ -1488,6 +1488,189 @@ export const supabaseAdapter = {
     }
   },
 
+  /** Fetches latest vehicles directly from Supabase to avoid stale unit_code/id collisions during import. */
+  async fetchVehiclesFresh(): Promise<Vehicle[]> {
+    const vehicleRows = await safeSelect('vehicles', 'unit_code', true);
+    const kirCache = loadKirCache();
+    const masterExtras = loadMasterExtrasCache();
+    const paths = vehicleRows
+      .map((r) => optStr(r.kir_photo_path) ?? kirCache.vehicles[String(r.id)]?.kirPhotoPath)
+      .filter((p): p is string => Boolean(p));
+    const signedMap = paths.length > 0 ? await getSignedMediaUrls(paths, false) : new Map<string, string>();
+    return vehicleRows.map((r) =>
+      vehicleFromRow(r, signedMap, kirCache.vehicles[String(r.id)], masterExtras.vehicles[String(r.id)])
+    );
+  },
+
+  /**
+   * Commits Master Armada import rows one-by-one so a unique constraint conflict
+   * on a single row (e.g. Nopol Aktif) never rolls back other valid rows.
+   * Matches normalized unit_code / id to UPDATE existing rows (never INSERT).
+   */
+  async commitVehicleImport(
+    items: Array<{
+      rowNumber: number;
+      raw: Record<string, unknown>;
+      vehicle: Vehicle;
+      action: 'insert' | 'update';
+    }>,
+    duplicatePolicy: 'skip' | 'update'
+  ): Promise<{
+    insertedVehicles: Vehicle[];
+    updatedVehicles: Vehicle[];
+    skippedRows: Array<{ rowNumber: number; raw: Record<string, unknown>; reason: string }>;
+    failedRows: Array<{ rowNumber: number; raw: Record<string, unknown>; reason: string }>;
+  }> {
+    const client = requireSupabase();
+    const insertedVehicles: Vehicle[] = [];
+    const updatedVehicles: Vehicle[] = [];
+    const skippedRows: Array<{ rowNumber: number; raw: Record<string, unknown>; reason: string }> = [];
+    const failedRows: Array<{ rowNumber: number; raw: Record<string, unknown>; reason: string }> = [];
+
+    const isUniqueErr = (err: { code?: string; message?: string; details?: string } | null): boolean => {
+      if (!err) return false;
+      if (err.code === '23505') return true;
+      const hay = `${err.message ?? ''} ${err.details ?? ''}`.toLowerCase();
+      return hay.includes('duplicate key') || hay.includes('unique constraint');
+    };
+
+    const isUnitCodeOrIdErr = (err: { code?: string; message?: string; details?: string } | null): boolean => {
+      if (!err) return false;
+      const hay = `${err.message ?? ''} ${err.details ?? ''}`.toLowerCase();
+      return hay.includes('unit_code') || hay.includes('vehicles_pkey') || hay.includes('(id)=');
+    };
+
+    const isFatalConnectionOrAuthErr = (err: { code?: string; message?: string } | null): boolean => {
+      if (!err) return false;
+      if (err.code === '42501') return true;
+      const msg = (err.message ?? '').toLowerCase();
+      return msg.includes('failed to fetch') || msg.includes('jwt') || msg.includes('network');
+    };
+
+    const executeUpdateById = async (targetId: string, row: DbRow) => {
+      const payload = { ...row };
+      delete payload.id;
+      let res = await client.from('vehicles').update(payload).eq('id', targetId).select('id');
+      if (res.error && isMissingOptionalColumnError(res.error)) {
+        const stripped = stripOptionalKeys('vehicles', [payload])[0];
+        res = await client.from('vehicles').update(stripped).eq('id', targetId).select('id');
+      }
+      return res;
+    };
+
+    const executeInsert = async (row: DbRow) => {
+      let res = await client.from('vehicles').insert(row).select('id');
+      if (res.error && isMissingOptionalColumnError(res.error)) {
+        const stripped = stripOptionalKeys('vehicles', [row])[0];
+        res = await client.from('vehicles').insert(stripped).select('id');
+      }
+      return res;
+    };
+
+    for (const item of items) {
+      const normalizedCode = String(item.vehicle.unitCode ?? '').trim().toUpperCase();
+      const preparedVehicle: Vehicle = {
+        ...item.vehicle,
+        unitCode: normalizedCode,
+      };
+      const dbRow = await vehicleToRow(preparedVehicle);
+      dbRow.unit_code = normalizedCode;
+
+      if (item.action === 'update') {
+        const upd = await executeUpdateById(preparedVehicle.id, dbRow);
+        if (upd.error) {
+          if (isFatalConnectionOrAuthErr(upd.error)) {
+            throw new Error(formatSupabaseError(upd.error, 'Koneksi atau izin ditolak saat memperbarui armada.').message);
+          }
+          const detail = isUniqueErr(upd.error)
+            ? `Bentrok unique constraint pada database (${upd.error.details || upd.error.message}) — baris diisolasi tanpa membatalkan baris lain.`
+            : formatSupabaseError(upd.error, 'Gagal memperbarui baris kendaraan.').message;
+          failedRows.push({ rowNumber: item.rowNumber, raw: item.raw, reason: detail });
+          continue;
+        }
+        // If remote row was deleted right before import, safely insert
+        if (!upd.data || upd.data.length === 0) {
+          const ins = await executeInsert(dbRow);
+          if (ins.error) {
+            if (isFatalConnectionOrAuthErr(ins.error)) {
+              throw new Error(formatSupabaseError(ins.error, 'Koneksi atau izin ditolak saat menyimpan armada.').message);
+            }
+            const detail = isUniqueErr(ins.error)
+              ? `Bentrok unique constraint pada database (${ins.error.details || ins.error.message}) — baris diisolasi tanpa membatalkan baris lain.`
+              : formatSupabaseError(ins.error, 'Gagal menyimpan baris kendaraan.').message;
+            failedRows.push({ rowNumber: item.rowNumber, raw: item.raw, reason: detail });
+            continue;
+          }
+          insertedVehicles.push(preparedVehicle);
+        } else {
+          updatedVehicles.push(preparedVehicle);
+        }
+        continue;
+      }
+
+      // action === 'insert'
+      const ins = await executeInsert(dbRow);
+      if (!ins.error) {
+        insertedVehicles.push(preparedVehicle);
+        continue;
+      }
+      if (isFatalConnectionOrAuthErr(ins.error)) {
+        throw new Error(formatSupabaseError(ins.error, 'Koneksi atau izin ditolak saat menyimpan armada.').message);
+      }
+
+      if (isUniqueErr(ins.error) && isUnitCodeOrIdErr(ins.error)) {
+        // Race-safe fallback: find existing row by normalized unit_code or id
+        const byCode = normalizedCode
+          ? await client.from('vehicles').select('id').ilike('unit_code', normalizedCode).limit(1)
+          : { data: null, error: null };
+        const existingId =
+          (byCode.data?.[0]?.id as string | undefined) ||
+          (
+            await client.from('vehicles').select('id').eq('id', preparedVehicle.id).limit(1)
+          ).data?.[0]?.id;
+
+        if (existingId) {
+          if (duplicatePolicy === 'skip') {
+            skippedRows.push({
+              rowNumber: item.rowNumber,
+              raw: item.raw,
+              reason: `ID Unit "${normalizedCode}" sudah ada di Supabase — dilewati sesuai pilihan Skip.`,
+            });
+            continue;
+          }
+          const matchedVehicle: Vehicle = { ...preparedVehicle, id: existingId };
+          const matchedRow = await vehicleToRow(matchedVehicle);
+          matchedRow.unit_code = normalizedCode;
+          const upd = await executeUpdateById(existingId, matchedRow);
+          if (upd.error) {
+            if (isFatalConnectionOrAuthErr(upd.error)) {
+              throw new Error(formatSupabaseError(upd.error, 'Koneksi atau izin ditolak saat memperbarui armada.').message);
+            }
+            const detail = isUniqueErr(upd.error)
+              ? `Bentrok unique constraint kolom lain saat update "${normalizedCode}" (${upd.error.details || upd.error.message}) — baris diisolasi.`
+              : formatSupabaseError(upd.error, `Gagal memperbarui unit ${normalizedCode}.`).message;
+            failedRows.push({ rowNumber: item.rowNumber, raw: item.raw, reason: detail });
+            continue;
+          }
+          updatedVehicles.push(matchedVehicle);
+          continue;
+        }
+      }
+
+      const detail = isUniqueErr(ins.error)
+        ? `Bentrok unique constraint di Supabase (${ins.error.details || ins.error.message}) — baris diisolasi tanpa membatalkan baris valid lainnya.`
+        : formatSupabaseError(ins.error, 'Gagal menyimpan baris kendaraan.').message;
+      failedRows.push({ rowNumber: item.rowNumber, raw: item.raw, reason: detail });
+    }
+
+    return { insertedVehicles, updatedVehicles, skippedRows, failedRows };
+  },
+
+  /** Appends an import audit log entry ONLY after the Supabase commit succeeded. */
+  async appendImportAuditLog(entry: ImportAuditLog): Promise<void> {
+    await upsertRows('import_audit_logs', [importAuditToRow(entry)]);
+  },
+
   /** Refreshes database check / counts for Developer Console. */
   async ping(): Promise<{ ok: boolean; message: string; latencyMs: number }> {
     const started = performance.now();

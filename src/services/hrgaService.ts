@@ -58,6 +58,26 @@ export const hrgaService = {
     return supabaseAdapter.syncDiff(prev, next, actorName);
   },
 
+  fetchCloudVehiclesFresh() {
+    return supabaseAdapter.fetchVehiclesFresh();
+  },
+
+  commitCloudVehicleImport(
+    items: Array<{
+      rowNumber: number;
+      raw: Record<string, unknown>;
+      vehicle: Vehicle;
+      action: 'insert' | 'update';
+    }>,
+    duplicatePolicy: 'skip' | 'update'
+  ) {
+    return supabaseAdapter.commitVehicleImport(items, duplicatePolicy);
+  },
+
+  appendCloudImportAuditLog(entry: HrgaDatabase['importLogs'][number]): Promise<void> {
+    return supabaseAdapter.appendImportAuditLog(entry);
+  },
+
   subscribeRealtime(onRemoteChange: () => void): () => void {
     return supabaseAdapter.subscribeRealtime(onRemoteChange);
   },
