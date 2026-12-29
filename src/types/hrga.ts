@@ -255,6 +255,14 @@ export interface FieldAuditChecklist {
   engine: PhysicalConditionStatus;
 }
 
+export interface FieldAuditPhoto {
+  id: string;
+  url: string;
+  name?: string;
+  caption?: string;
+  storagePath?: string;
+}
+
 export interface FieldAuditRecord {
   id: string;
   auditCode: string;
@@ -269,6 +277,9 @@ export interface FieldAuditRecord {
   spareKeyState: SpareKeyState;
   spareKeyLocation: string;
   findings: string;
+  /** Up to 3 photo evidence items (with optional captions) */
+  photos?: FieldAuditPhoto[];
+  /** Legacy single-photo fields kept for backward compatibility */
   photoDataUrl?: string;
   photoName?: string;
   createdBy: string;

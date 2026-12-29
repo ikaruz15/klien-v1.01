@@ -2,6 +2,8 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   Camera,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   ClipboardCheck,
   FileText,
   Gauge,
@@ -14,14 +16,16 @@ import {
 import { useHrga } from '../../context/HrgaContext';
 import type {
   FieldAuditChecklist,
+  FieldAuditPhoto,
   FieldAuditRecord,
   PhysicalConditionStatus,
   SpareKeyState,
 } from '../../types/hrga';
 import { formatDateId, formatNumberId, getTodayIsoDate } from '../../utils/format';
+import { getFieldAuditPhotos, MAX_FIELD_AUDIT_PHOTOS } from '../../utils/fieldAuditPhotos';
 import { isAdminOrDev } from '../../utils/permissions';
 import { SearchableSelect } from '../ui/SearchableSelect';
-import { ImageUploadField } from '../ui/ImageUploadField';
+import { FieldAuditPhotoGrid } from './FieldAuditPhotoGrid';
 import { SpareKeyBadge } from '../ui/UnitBadges';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
 
@@ -95,7 +99,11 @@ export function FieldAuditPanel({ onOpenControlCard }: FieldAuditPanelProps) {
   // Filters
   const [searchQuery, setSearchQuery] = useState('');
   const [conditionFilter, setConditionFilter] = useState<'all' | PhysicalConditionStatus>('all');
-  const [previewPhoto, setPreviewPhoto] = useState<{ url: string; title: string } | null>(null);
+  const [previewGallery, setPreviewGallery] = useState<{
+    photos: FieldAuditPhoto[];
+    index: number;
+    auditCode: string;
+  } | null>(null);
   const [deleteId, setDeleteId] = useState<string | null>(null);
 
   // Form state
@@ -114,8 +122,7 @@ export function FieldAuditPanel({ onOpenControlCard }: FieldAuditPanelProps) {
     activeVehicles[0]?.spareKeyLocation ?? 'Brankas HRGA'
   );
   const [findings, setFindings] = useState('');
-  const [photoDataUrl, setPhotoDataUrl] = useState<string | undefined>(undefined);
-  const [photoName, setPhotoName] = useState<string | undefined>(undefined);
+  const [photos, setPhotos] = useState<FieldAuditPhoto[]>([]);
 
   useEffect(() => {
     if (!vehicleId && activeVehicles.length > 0) {
@@ -169,6 +176,7 @@ export function FieldAuditPanel({ onOpenControlCard }: FieldAuditPanelProps) {
       notify('error', 'Validasi gagal', 'Tanggal pemeriksaan wajib diisi.');
       return;
     }
+    const sanitizedPhotos = photos.slice(0, MAX_FIELD_AUDIT_PHOTOS);
     const ok = addFieldAudit({
       date: auditDate,
       vehicleId: selectedVehicle.id,
@@ -181,13 +189,13 @@ export function FieldAuditPanel({ onOpenControlCard }: FieldAuditPanelProps) {
       spareKeyState,
       spareKeyLocation: spareKeyLocation.trim() || 'Brankas HRGA',
       findings: findings.trim(),
-      photoDataUrl,
-      photoName,
+      photos: sanitizedPhotos.length > 0 ? sanitizedPhotos : undefined,
+      photoDataUrl: sanitizedPhotos[0]?.url,
+      photoName: sanitizedPhotos[0]?.name,
     });
     if (ok) {
       setFindings('');
-      setPhotoDataUrl(undefined);
-      setPhotoName(undefined);
+      setPhotos([]);
       setChecklist(defaultChecklist());
       setAuditDate(getTodayIsoDate());
       setSubView('history');
@@ -199,7 +207,10 @@ export function FieldAuditPanel({ onOpenControlCard }: FieldAuditPanelProps) {
     return audits.filter((a) => {
       if (conditionFilter !== 'all' && a.overallCondition !== conditionFilter) return false;
       if (q) {
-        const hay = `${a.auditCode} ${a.unitCode} ${a.plateNumber} ${a.inspectorName} ${a.spareKeyState} ${a.spareKeyLocation} ${a.findings} ${a.overallCondition}`.toLowerCase();
+        const captions = getFieldAuditPhotos(a)
+          .map((p) => `${p.caption ?? ''} ${p.name ?? ''}`)
+          .join(' ');
+        const hay = `${a.auditCode} ${a.unitCode} ${a.plateNumber} ${a.inspectorName} ${a.spareKeyState} ${a.spareKeyLocation} ${a.findings} ${a.overallCondition} ${captions}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -479,16 +490,7 @@ export function FieldAuditPanel({ onOpenControlCard }: FieldAuditPanelProps) {
                   />
                 </div>
 
-                <ImageUploadField
-                  label="Foto Bukti Audit (Opsional)"
-                  helperText="Ambil foto langsung dari kamera HP atau pilih JPG/PNG/WebP."
-                  value={photoDataUrl}
-                  fileName={photoName}
-                  onChange={(url, name) => {
-                    setPhotoDataUrl(url);
-                    setPhotoName(name);
-                  }}
-                />
+                <FieldAuditPhotoGrid photos={photos} onChange={setPhotos} />
               </div>
             </div>
           )}
@@ -634,25 +636,48 @@ export function FieldAuditPanel({ onOpenControlCard }: FieldAuditPanelProps) {
                               {a.spareKeyLocation}
                             </p>
                           </td>
-                          <td className="py-3 px-4 max-w-[240px]">
+                          <td className="py-3 px-4 max-w-[260px]">
                             <p className="text-slate-700 whitespace-pre-line">
                               {a.findings || '-'}
                             </p>
-                            {a.photoDataUrl && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setPreviewPhoto({
-                                    url: a.photoDataUrl!,
-                                    title: a.photoName ?? `Foto Audit ${a.auditCode}`,
-                                  })
-                                }
-                                className="inline-flex items-center gap-1 text-blue-800 hover:underline font-medium mt-1 cursor-pointer"
-                              >
-                                <Camera className="w-3.5 h-3.5" />
-                                Lihat Foto
-                              </button>
-                            )}
+                            {(() => {
+                              const auditPhotos = getFieldAuditPhotos(a);
+                              if (auditPhotos.length === 0) return null;
+                              return (
+                                <div className="mt-2 space-y-1">
+                                  <div className="grid grid-cols-3 gap-1.5 w-44">
+                                    {auditPhotos.map((p, idx) => (
+                                      <button
+                                        key={p.id}
+                                        type="button"
+                                        onClick={() =>
+                                          setPreviewGallery({
+                                            photos: auditPhotos,
+                                            index: idx,
+                                            auditCode: a.auditCode,
+                                          })
+                                        }
+                                        title={p.caption || p.name || `Foto ${idx + 1}`}
+                                        className="relative aspect-square rounded border border-slate-200 overflow-hidden bg-slate-100 hover:border-blue-600 cursor-pointer"
+                                      >
+                                        <img
+                                          src={p.url}
+                                          alt={p.caption || p.name || `Foto ${idx + 1}`}
+                                          className="w-full h-full object-cover"
+                                        />
+                                        <span className="absolute bottom-0 inset-x-0 bg-slate-900/65 text-white text-[9px] leading-tight px-0.5 truncate">
+                                          {p.caption || `Foto ${idx + 1}`}
+                                        </span>
+                                      </button>
+                                    ))}
+                                  </div>
+                                  <p className="text-[10px] text-slate-500 inline-flex items-center gap-1">
+                                    <Camera className="w-3 h-3" />
+                                    {auditPhotos.length} foto bukti (klik untuk perbesar)
+                                  </p>
+                                </div>
+                              );
+                            })()}
                           </td>
                           <td className="py-3 px-4 text-right whitespace-nowrap">
                             <div className="inline-flex items-center gap-1">
@@ -726,23 +751,40 @@ export function FieldAuditPanel({ onOpenControlCard }: FieldAuditPanelProps) {
                         </p>
                       )}
 
+                      {(() => {
+                        const auditPhotos = getFieldAuditPhotos(a);
+                        if (auditPhotos.length === 0) return null;
+                        return (
+                          <div className="grid grid-cols-3 gap-2 pt-0.5">
+                            {auditPhotos.map((p, idx) => (
+                              <button
+                                key={p.id}
+                                type="button"
+                                onClick={() =>
+                                  setPreviewGallery({
+                                    photos: auditPhotos,
+                                    index: idx,
+                                    auditCode: a.auditCode,
+                                  })
+                                }
+                                className="relative aspect-[4/3] rounded border border-slate-200 overflow-hidden bg-slate-100"
+                              >
+                                <img
+                                  src={p.url}
+                                  alt={p.caption || p.name || `Foto ${idx + 1}`}
+                                  className="w-full h-full object-cover"
+                                />
+                                <span className="absolute bottom-0 inset-x-0 bg-slate-900/65 text-white text-[10px] leading-tight px-1 py-0.5 truncate">
+                                  {p.caption || `Foto ${idx + 1}`}
+                                </span>
+                              </button>
+                            ))}
+                          </div>
+                        );
+                      })()}
+
                       <div className="flex items-center justify-between gap-2 pt-1">
                         <div className="flex items-center gap-3">
-                          {a.photoDataUrl && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setPreviewPhoto({
-                                  url: a.photoDataUrl!,
-                                  title: a.photoName ?? `Foto Audit ${a.auditCode}`,
-                                })
-                              }
-                              className="inline-flex items-center gap-1 text-blue-800 font-medium"
-                            >
-                              <Camera className="w-3.5 h-3.5" />
-                              Lihat Foto
-                            </button>
-                          )}
                           <button
                             type="button"
                             onClick={() => onOpenControlCard(a.vehicleId, 'general')}
@@ -772,11 +814,11 @@ export function FieldAuditPanel({ onOpenControlCard }: FieldAuditPanelProps) {
         </div>
       )}
 
-      {/* Photo Preview Lightbox */}
-      {previewPhoto && (
+      {/* Photo Gallery Lightbox */}
+      {previewGallery && previewGallery.photos[previewGallery.index] && (
         <div
           className="fixed inset-0 z-50 bg-slate-900/80 flex items-center justify-center p-4"
-          onClick={() => setPreviewPhoto(null)}
+          onClick={() => setPreviewGallery(null)}
           role="dialog"
           aria-modal="true"
         >
@@ -784,23 +826,75 @@ export function FieldAuditPanel({ onOpenControlCard }: FieldAuditPanelProps) {
             className="relative max-w-2xl w-full bg-white rounded-md border border-slate-200 overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between px-4 py-3 border-b border-slate-200">
-              <p className="text-sm font-semibold text-slate-900 truncate">{previewPhoto.title}</p>
+            <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-slate-200">
+              <div className="min-w-0">
+                <p className="text-sm font-semibold text-slate-900 truncate">
+                  {previewGallery.photos[previewGallery.index].caption ||
+                    previewGallery.photos[previewGallery.index].name ||
+                    `Foto Audit ${previewGallery.auditCode}`}
+                </p>
+                <p className="text-[11px] font-mono text-slate-500">
+                  {previewGallery.auditCode} · Foto {previewGallery.index + 1} dari{' '}
+                  {previewGallery.photos.length}
+                </p>
+              </div>
               <button
                 type="button"
-                onClick={() => setPreviewPhoto(null)}
-                className="p-1 text-slate-500 hover:text-slate-900 cursor-pointer"
+                onClick={() => setPreviewGallery(null)}
+                className="p-1 text-slate-500 hover:text-slate-900 cursor-pointer shrink-0"
                 aria-label="Tutup preview"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="bg-slate-100 flex items-center justify-center max-h-[75vh] overflow-auto">
+            <div className="relative bg-slate-100 flex items-center justify-center max-h-[75vh] overflow-auto">
               <img
-                src={previewPhoto.url}
-                alt={previewPhoto.title}
+                src={previewGallery.photos[previewGallery.index].url}
+                alt={
+                  previewGallery.photos[previewGallery.index].caption ||
+                  previewGallery.photos[previewGallery.index].name ||
+                  `Foto ${previewGallery.index + 1}`
+                }
                 className="max-h-[75vh] w-auto object-contain"
               />
+              {previewGallery.photos.length > 1 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPreviewGallery((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              index: (prev.index - 1 + prev.photos.length) % prev.photos.length,
+                            }
+                          : null
+                      )
+                    }
+                    className="absolute left-2 top-1/2 -translate-y-1/2 p-2 rounded-full bg-white/90 hover:bg-white text-slate-800 border border-slate-200 shadow-sm cursor-pointer"
+                    aria-label="Foto sebelumnya"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPreviewGallery((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              index: (prev.index + 1) % prev.photos.length,
+                            }
+                          : null
+                      )
+                    }
+                    className="absolute right-2 top-1/2 -translate-y-1/2 p-2 rounded-full bg-white/90 hover:bg-white text-slate-800 border border-slate-200 shadow-sm cursor-pointer"
+                    aria-label="Foto berikutnya"
+                  >
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                </>
+              )}
             </div>
           </div>
         </div>

@@ -5,6 +5,7 @@ import type {
   BuildingLocation,
   BuildingTicket,
   FieldAuditChecklist,
+  FieldAuditPhoto,
   FieldAuditRecord,
   FleetLog,
   HrgaDatabase,
@@ -58,9 +59,11 @@ import {
   type AuditMetaCached,
   type BuildingLocationCachedExtras,
   type CachedFieldAudit,
+  type CachedFieldAuditPhoto,
   type KirCachedFields,
   type VehicleExtrasCached,
 } from '../utils/fleetExtrasCache';
+import { getFieldAuditPhotos, MAX_FIELD_AUDIT_PHOTOS } from '../utils/fieldAuditPhotos';
 
 type DbRow = Record<string, unknown>;
 
@@ -165,7 +168,7 @@ function isMissingOptionalColumnError(error: { code?: string; message?: string }
   return (
     error.code === '42703' ||
     error.code === 'PGRST204' ||
-    /kir_|updated_by|category_id|condition_status|planned_location|placement_remarks/i.test(
+    /kir_|updated_by|category_id|condition_status|planned_location|placement_remarks|'photos'|column .*photos/i.test(
       String(error.message ?? '')
     )
   );
@@ -196,6 +199,7 @@ const OPTIONAL_ROW_KEYS_BY_TABLE: Record<string, readonly string[]> = {
   ],
   building_locations: ['category_id', 'condition_status', 'notes', 'updated_by', 'updated_at'],
   asset_categories: ['updated_by', 'updated_at'],
+  field_audits: ['photos'],
 };
 
 function stripOptionalKeys(table: string, rows: DbRow[]): DbRow[] {
@@ -457,10 +461,69 @@ async function taxToRow(t: VehicleTaxRecord): Promise<DbRow> {
   };
 }
 
-function fieldAuditFromRow(r: DbRow, signedMap: Map<string, string>): FieldAuditRecord {
+function fieldAuditFromRow(
+  r: DbRow,
+  signedMap: Map<string, string>,
+  cachedEntry?: CachedFieldAudit
+): FieldAuditRecord {
   const id = String(r.id);
   const photoPath = optStr(r.photo_path);
   if (photoPath) mediaPathMemory.set(mediaKey('field_audits', id, 'photoDataUrl'), photoPath);
+
+  // Hydrate up to 3 photos from DB jsonb column `photos`, else local cache fallback, else legacy photo_path
+  let hydratedPhotos: FieldAuditPhoto[] = [];
+  const rawPhotos = Array.isArray(r.photos) ? (r.photos as Array<Record<string, unknown>>) : null;
+  if (rawPhotos && rawPhotos.length > 0) {
+    hydratedPhotos = rawPhotos
+      .slice(0, MAX_FIELD_AUDIT_PHOTOS)
+      .map((item, idx) => {
+        const pId = String(item.id ?? `${id}-p${idx + 1}`);
+        const pPath = optStr(item.path ?? item.storagePath);
+        if (pPath) mediaPathMemory.set(mediaKey('field_audits', id, `photo_${idx}`), pPath);
+        const resolvedUrl =
+          (pPath ? signedMap.get(pPath) : undefined) ?? optStr(item.url) ?? '';
+        return {
+          id: pId,
+          url: resolvedUrl,
+          name: optStr(item.name),
+          caption: optStr(item.caption) ?? `Foto ${idx + 1}`,
+          storagePath: pPath,
+        };
+      })
+      .filter((p) => Boolean(p.url));
+  } else if (cachedEntry?.cachedPhotos && cachedEntry.cachedPhotos.length > 0) {
+    hydratedPhotos = cachedEntry.cachedPhotos
+      .slice(0, MAX_FIELD_AUDIT_PHOTOS)
+      .map((item, idx) => {
+        if (item.storagePath) {
+          mediaPathMemory.set(mediaKey('field_audits', id, `photo_${idx}`), item.storagePath);
+        }
+        const resolvedUrl =
+          (item.storagePath ? signedMap.get(item.storagePath) : undefined) ?? item.url ?? '';
+        return {
+          id: item.id || `${id}-p${idx + 1}`,
+          url: resolvedUrl,
+          name: item.name,
+          caption: item.caption ?? `Foto ${idx + 1}`,
+          storagePath: item.storagePath,
+        };
+      })
+      .filter((p) => Boolean(p.url));
+  } else if (photoPath) {
+    const legacyUrl = signedMap.get(photoPath);
+    if (legacyUrl) {
+      hydratedPhotos = [
+        {
+          id: `${id}-p1`,
+          url: legacyUrl,
+          name: optStr(r.photo_name),
+          caption: 'Foto 1',
+          storagePath: photoPath,
+        },
+      ];
+    }
+  }
+
   const rawChecklist = (r.checklist ?? {}) as Partial<FieldAuditChecklist>;
   const safeCond = (v: unknown): PhysicalConditionStatus =>
     v === 'Perlu Perhatian' || v === 'Rusak' ? v : 'Baik';
@@ -485,24 +548,64 @@ function fieldAuditFromRow(r: DbRow, signedMap: Map<string, string>): FieldAudit
     spareKeyState: (String(r.spare_key_state ?? 'Ada') as SpareKeyState),
     spareKeyLocation: String(r.spare_key_location ?? 'Brankas HRGA'),
     findings: String(r.findings ?? ''),
-    photoDataUrl: photoPath ? signedMap.get(photoPath) : undefined,
-    photoName: optStr(r.photo_name),
+    photos: hydratedPhotos.length > 0 ? hydratedPhotos : undefined,
+    photoDataUrl: hydratedPhotos[0]?.url ?? (photoPath ? signedMap.get(photoPath) : undefined),
+    photoName: hydratedPhotos[0]?.name ?? optStr(r.photo_name),
     createdBy: String(r.created_by ?? '-'),
     createdAt: String(r.created_at ?? new Date().toISOString()),
   };
 }
 
-async function fieldAuditToRow(a: FieldAuditRecord): Promise<{ row: DbRow; photoPath: string | null }> {
-  const photoPath = await resolveOrUploadPhoto({
-    table: 'field_audits',
-    folder: 'fleet-logs',
-    recordId: a.id,
-    field: 'photoDataUrl',
-    value: a.photoDataUrl,
-    fileName: a.photoName ?? `audit-${a.auditCode || a.id}.jpg`,
-  });
+async function fieldAuditToRow(
+  a: FieldAuditRecord
+): Promise<{ row: DbRow; photoPath: string | null; cachedPhotos: CachedFieldAuditPhoto[] }> {
+  const photos = getFieldAuditPhotos(a).slice(0, MAX_FIELD_AUDIT_PHOTOS);
+  const uploadedPhotos: Array<{ id: string; path: string; name?: string; caption?: string }> = [];
+  const cachedPhotos: CachedFieldAuditPhoto[] = [];
+
+  for (let idx = 0; idx < photos.length; idx++) {
+    const p = photos[idx];
+    const sourceVal = p.storagePath && !p.url.startsWith('data:') ? p.storagePath : p.url;
+    const path = await resolveOrUploadPhoto({
+      table: 'field_audits',
+      folder: 'fleet-logs',
+      recordId: a.id,
+      field: `photo_${idx}`,
+      value: sourceVal,
+      fileName: p.name ?? `audit-${a.auditCode || a.id}-${idx + 1}.jpg`,
+    });
+    if (path) {
+      uploadedPhotos.push({
+        id: p.id,
+        path,
+        name: p.name,
+        caption: p.caption?.trim() || `Foto ${idx + 1}`,
+      });
+      cachedPhotos.push({
+        id: p.id,
+        storagePath: path,
+        name: p.name,
+        caption: p.caption?.trim() || `Foto ${idx + 1}`,
+      });
+    } else if (p.url) {
+      cachedPhotos.push({
+        id: p.id,
+        url: p.url,
+        name: p.name,
+        caption: p.caption?.trim() || `Foto ${idx + 1}`,
+      });
+    }
+  }
+
+  const firstPath = uploadedPhotos[0]?.path ?? null;
+  if (firstPath) {
+    mediaPathMemory.set(mediaKey('field_audits', a.id, 'photoDataUrl'), firstPath);
+  }
+  const firstName = uploadedPhotos[0]?.name ?? a.photoName;
+
   return {
-    photoPath,
+    photoPath: firstPath,
+    cachedPhotos,
     row: {
       id: a.id,
       audit_code: a.auditCode,
@@ -517,8 +620,9 @@ async function fieldAuditToRow(a: FieldAuditRecord): Promise<{ row: DbRow; photo
       spare_key_state: a.spareKeyState,
       spare_key_location: a.spareKeyLocation || 'Brankas HRGA',
       findings: a.findings || '',
-      photo_path: photoPath,
-      photo_name: nullStr(a.photoName),
+      photo_path: firstPath,
+      photo_name: nullStr(firstName),
+      photos: uploadedPhotos,
       created_by: a.createdBy,
       created_at: a.createdAt || new Date().toISOString(),
     },
@@ -1125,7 +1229,9 @@ export const supabaseAdapter = {
 
     const kirCache = loadKirCache();
     const masterExtras = loadMasterExtrasCache();
-    const cachedFieldAudits = fieldAuditRows === null ? loadFieldAuditsCache() : [];
+    const cachedFieldAuditsAll = loadFieldAuditsCache();
+    const cachedFieldAuditMap = new Map(cachedFieldAuditsAll.map((a) => [a.id, a]));
+    const cachedFieldAudits = fieldAuditRows === null ? cachedFieldAuditsAll : [];
 
     // Batch generate / refresh signed URLs for all private hrga-media paths in one round trip
     const sRow = settingsRows[0];
@@ -1147,9 +1253,25 @@ export const supabaseAdapter = {
       allMediaPaths.push(optStr(r.after_photo_path));
     }
     if (fieldAuditRows) {
-      for (const r of fieldAuditRows) allMediaPaths.push(optStr(r.photo_path));
+      for (const r of fieldAuditRows) {
+        allMediaPaths.push(optStr(r.photo_path));
+        if (Array.isArray(r.photos)) {
+          for (const p of r.photos as Array<Record<string, unknown>>) {
+            allMediaPaths.push(optStr(p?.path ?? p?.storagePath));
+          }
+        }
+        const cached = cachedFieldAuditMap.get(String(r.id));
+        if (cached?.cachedPhotos) {
+          for (const p of cached.cachedPhotos) allMediaPaths.push(p.storagePath);
+        }
+      }
     } else {
-      for (const a of cachedFieldAudits) allMediaPaths.push(a.photoPath);
+      for (const a of cachedFieldAudits) {
+        allMediaPaths.push(a.photoPath);
+        if (a.cachedPhotos) {
+          for (const p of a.cachedPhotos) allMediaPaths.push(p.storagePath);
+        }
+      }
     }
     const signedMap = await getSignedMediaUrls(allMediaPaths, forceRefreshMedia);
 
@@ -1192,11 +1314,39 @@ export const supabaseAdapter = {
     };
 
     const hydratedFieldAudits: FieldAuditRecord[] = fieldAuditRows
-      ? fieldAuditRows.map((r) => fieldAuditFromRow(r, signedMap))
+      ? fieldAuditRows.map((r) => fieldAuditFromRow(r, signedMap, cachedFieldAuditMap.get(String(r.id))))
       : cachedFieldAudits.map((a) => {
           if (a.photoPath) {
             mediaPathMemory.set(mediaKey('field_audits', a.id, 'photoDataUrl'), a.photoPath);
           }
+          const hydratedPhotos: FieldAuditPhoto[] =
+            a.cachedPhotos && a.cachedPhotos.length > 0
+              ? a.cachedPhotos
+                  .slice(0, MAX_FIELD_AUDIT_PHOTOS)
+                  .map((p, idx) => {
+                    if (p.storagePath) {
+                      mediaPathMemory.set(mediaKey('field_audits', a.id, `photo_${idx}`), p.storagePath);
+                    }
+                    return {
+                      id: p.id || `${a.id}-p${idx + 1}`,
+                      url: (p.storagePath ? signedMap.get(p.storagePath) : undefined) ?? p.url ?? '',
+                      name: p.name,
+                      caption: p.caption ?? `Foto ${idx + 1}`,
+                      storagePath: p.storagePath,
+                    };
+                  })
+                  .filter((p) => Boolean(p.url))
+              : a.photoPath && signedMap.get(a.photoPath)
+                ? [
+                    {
+                      id: `${a.id}-p1`,
+                      url: signedMap.get(a.photoPath)!,
+                      name: a.photoName,
+                      caption: 'Foto 1',
+                      storagePath: a.photoPath,
+                    },
+                  ]
+                : [];
           return {
             id: a.id,
             auditCode: a.auditCode,
@@ -1211,8 +1361,10 @@ export const supabaseAdapter = {
             spareKeyState: a.spareKeyState,
             spareKeyLocation: a.spareKeyLocation,
             findings: a.findings,
-            photoDataUrl: a.photoPath ? signedMap.get(a.photoPath) : a.photoDataUrl,
-            photoName: a.photoName,
+            photos: hydratedPhotos.length > 0 ? hydratedPhotos : undefined,
+            photoDataUrl:
+              hydratedPhotos[0]?.url ?? (a.photoPath ? signedMap.get(a.photoPath) : a.photoDataUrl),
+            photoName: hydratedPhotos[0]?.name ?? a.photoName,
             createdBy: a.createdBy,
             createdAt: a.createdAt,
           };
@@ -1379,12 +1531,28 @@ export const supabaseAdapter = {
     if (dFieldAudits.changed.length > 0 || dFieldAudits.deletedIds.length > 0) {
       const mapped = await Promise.all(dFieldAudits.changed.map((a) => fieldAuditToRow(a)));
       const pathById = new Map(mapped.map((m) => [String(m.row.id), m.photoPath]));
+      const photosById = new Map(mapped.map((m) => [String(m.row.id), m.cachedPhotos]));
+      const prevCacheMap = new Map(loadFieldAuditsCache().map((c) => [c.id, c]));
       const cacheEntries: CachedFieldAudit[] = (next.fieldAudits ?? []).map((a) => {
-        const uploadedPath = pathById.get(a.id) ?? mediaPathMemory.get(mediaKey('field_audits', a.id, 'photoDataUrl'));
+        const uploadedPath =
+          pathById.get(a.id) ?? mediaPathMemory.get(mediaKey('field_audits', a.id, 'photoDataUrl'));
+        const cachedPhotos =
+          photosById.get(a.id) ??
+          prevCacheMap.get(a.id)?.cachedPhotos ??
+          getFieldAuditPhotos(a).map((p, idx) => ({
+            id: p.id,
+            storagePath:
+              p.storagePath ?? mediaPathMemory.get(mediaKey('field_audits', a.id, `photo_${idx}`)),
+            url: p.storagePath ? undefined : p.url,
+            name: p.name,
+            caption: p.caption,
+          }));
         return {
           ...a,
+          photos: undefined, // keep base64 out of duplicate field; cachedPhotos holds refs cleanly
           photoPath: uploadedPath || undefined,
           photoDataUrl: uploadedPath ? undefined : a.photoDataUrl,
+          cachedPhotos: cachedPhotos.length > 0 ? cachedPhotos : undefined,
         };
       });
       saveFieldAuditsCache(cacheEntries);

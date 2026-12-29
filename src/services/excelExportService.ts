@@ -230,7 +230,14 @@ export function exportDatabaseToXlsx(
     a.spareKeyState,
     a.spareKeyLocation,
     a.findings,
-    safeAttachmentLabel(a.photoDataUrl, a.photoName),
+    a.photos && a.photos.length > 0
+      ? a.photos
+          .map(
+            (p, idx) =>
+              `${p.caption || `Foto ${idx + 1}`}: ${safeAttachmentLabel(p.url, p.name) || 'Terlampir'}`
+          )
+          .join(' | ')
+      : safeAttachmentLabel(a.photoDataUrl, a.photoName),
     a.createdBy,
     a.createdAt,
   ]);

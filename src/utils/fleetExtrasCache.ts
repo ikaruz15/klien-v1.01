@@ -19,9 +19,19 @@ interface KirCacheStore {
   taxes: Record<string, KirCachedFields>;
 }
 
+export interface CachedFieldAuditPhoto {
+  id: string;
+  storagePath?: string;
+  url?: string;
+  name?: string;
+  caption?: string;
+}
+
 export interface CachedFieldAudit extends FieldAuditRecord {
-  /** Storage path di bucket hrga-media jika foto sudah diunggah ke cloud */
+  /** Storage path di bucket hrga-media jika foto utama sudah diunggah ke cloud */
   photoPath?: string;
+  /** Daftar hingga 3 foto bukti beserta storage path & caption */
+  cachedPhotos?: CachedFieldAuditPhoto[];
 }
 
 export function loadFieldAuditsCache(): CachedFieldAudit[] {

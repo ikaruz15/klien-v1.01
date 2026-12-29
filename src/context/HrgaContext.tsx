@@ -1169,6 +1169,7 @@ export function HrgaProvider({ children }: { children: ReactNode }) {
           return match ? Math.max(max, Number(match[1])) : max;
         }, 0);
         createdCode = `AUD-${String(maxNum + 1).padStart(3, '0')}`;
+        const sanitizedPhotos = (audit.photos ?? []).slice(0, 3);
         const newAudit: FieldAuditRecord = {
           ...audit,
           id: generateId('AUD'),
@@ -1178,6 +1179,9 @@ export function HrgaProvider({ children }: { children: ReactNode }) {
           inspectorName: audit.inspectorName.trim() || actorName,
           spareKeyLocation: audit.spareKeyLocation.trim() || 'Brankas HRGA',
           findings: audit.findings.trim(),
+          photos: sanitizedPhotos.length > 0 ? sanitizedPhotos : undefined,
+          photoDataUrl: sanitizedPhotos[0]?.url ?? audit.photoDataUrl,
+          photoName: sanitizedPhotos[0]?.name ?? audit.photoName,
           createdBy: actorName,
           createdAt: now,
         };

@@ -4,6 +4,8 @@ import {
   ArrowRight,
   Calendar,
   Car,
+  ChevronLeft,
+  ChevronRight,
   ClipboardCheck,
   Image as ImageIcon,
   KeyRound,
@@ -29,6 +31,7 @@ import {
 import { AvailabilityBadge, SpareKeyBadge } from '../ui/UnitBadges';
 import { StatusBadge } from '../ui/StatusBadge';
 import { resolveAppName, resolveLogoUrl, resolveOrgName } from '../../utils/branding';
+import { getFieldAuditPhotos } from '../../utils/fieldAuditPhotos';
 
 type GeneralTimelineFilter = 'all' | 'loan' | 'inspection' | 'fieldAudit' | 'key';
 type ServiceDocFilter = 'all' | ServiceDocumentStatus | 'Budget Pajak';
@@ -62,6 +65,7 @@ interface TimelineEntry {
   photoTitle?: string;
   secondaryPhotoUrl?: string;
   secondaryPhotoTitle?: string;
+  photos?: Array<{ id: string; url: string; title: string; caption?: string }>;
 }
 
 interface VehicleControlCardModalProps {
@@ -82,19 +86,34 @@ export function VehicleControlCardModal({
   const [serviceFilter, setServiceFilter] = useState<ServiceCategoryFilter>('all');
   const [docStatusFilter, setDocStatusFilter] = useState<ServiceDocFilter>('all');
   const [yearFilter, setYearFilter] = useState<string>('all');
-  const [previewPhoto, setPreviewPhoto] = useState<{ url: string; title: string } | null>(null);
+  const [previewGallery, setPreviewGallery] = useState<{
+    items: Array<{ url: string; title: string; caption?: string }>;
+    index: number;
+  } | null>(null);
 
   useEffect(() => {
     if (!vehicle) return;
     function onKeyDown(e: KeyboardEvent) {
       if (e.key === 'Escape') {
-        if (previewPhoto) setPreviewPhoto(null);
+        if (previewGallery) setPreviewGallery(null);
         else onClose();
+      } else if (previewGallery && previewGallery.items.length > 1) {
+        if (e.key === 'ArrowLeft') {
+          setPreviewGallery((prev) =>
+            prev
+              ? { ...prev, index: (prev.index - 1 + prev.items.length) % prev.items.length }
+              : null,
+          );
+        } else if (e.key === 'ArrowRight') {
+          setPreviewGallery((prev) =>
+            prev ? { ...prev, index: (prev.index + 1) % prev.items.length } : null,
+          );
+        }
       }
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [vehicle, onClose, previewPhoto]);
+  }, [vehicle, onClose, previewGallery]);
 
   // Tax records linked to this vehicle
   const linkedTaxRecords = useMemo(() => {
@@ -207,6 +226,12 @@ export function VehicleControlCardModal({
           checklistEntries.length > 0
             ? `Catatan fisik: ${checklistEntries.join(', ')}`
             : 'Seluruh 6 poin fisik dalam kondisi Baik';
+        const auditPhotos = getFieldAuditPhotos(a).map((p, idx) => ({
+          id: p.id,
+          url: p.url,
+          title: p.caption || p.name || `Foto ${idx + 1} · Audit ${a.auditCode}`,
+          caption: p.caption || `Foto ${idx + 1}`,
+        }));
         items.push({
           id: `faud-${a.id}`,
           date: a.date,
@@ -221,7 +246,8 @@ export function VehicleControlCardModal({
             .join('\n'),
           actor: a.inspectorName,
           statusLabel: a.overallCondition,
-          photoUrl: a.photoDataUrl,
+          photos: auditPhotos.length > 0 ? auditPhotos : undefined,
+          photoUrl: auditPhotos.length === 0 ? a.photoDataUrl : undefined,
           photoTitle: a.photoName ?? `Foto Audit ${a.auditCode}`,
         });
       });
@@ -666,9 +692,14 @@ export function VehicleControlCardModal({
                           <button
                             type="button"
                             onClick={() =>
-                              setPreviewPhoto({
-                                url: vehicle.kirPhotoDataUrl!,
-                                title: vehicle.kirPhotoName ?? `Buku KIR ${vehicle.plateNumber}`,
+                              setPreviewGallery({
+                                items: [
+                                  {
+                                    url: vehicle.kirPhotoDataUrl!,
+                                    title: vehicle.kirPhotoName ?? `Buku KIR ${vehicle.plateNumber}`,
+                                  },
+                                ],
+                                index: 0,
                               })
                             }
                             className="inline-flex items-center gap-1 text-blue-800 hover:underline font-medium cursor-pointer print-hidden"
@@ -1113,9 +1144,14 @@ export function VehicleControlCardModal({
                             <button
                               type="button"
                               onClick={() =>
-                                setPreviewPhoto({
-                                  url: entry.photoUrl!,
-                                  title: entry.photoTitle ?? 'Foto Lampiran',
+                                setPreviewGallery({
+                                  items: [
+                                    {
+                                      url: entry.photoUrl!,
+                                      title: entry.photoTitle ?? 'Foto Lampiran',
+                                    },
+                                  ],
+                                  index: 0,
                                 })
                               }
                               className="inline-flex items-center gap-1 text-blue-800 hover:underline font-medium cursor-pointer print-hidden"
@@ -1128,9 +1164,14 @@ export function VehicleControlCardModal({
                             <button
                               type="button"
                               onClick={() =>
-                                setPreviewPhoto({
-                                  url: entry.secondaryPhotoUrl!,
-                                  title: entry.secondaryPhotoTitle ?? 'Foto Kembali',
+                                setPreviewGallery({
+                                  items: [
+                                    {
+                                      url: entry.secondaryPhotoUrl!,
+                                      title: entry.secondaryPhotoTitle ?? 'Foto Kembali',
+                                    },
+                                  ],
+                                  index: 0,
                                 })
                               }
                               className="inline-flex items-center gap-1 text-blue-800 hover:underline font-medium cursor-pointer print-hidden"
@@ -1141,6 +1182,41 @@ export function VehicleControlCardModal({
                           )}
                         </div>
                       </div>
+
+                      {entry.photos && entry.photos.length > 0 && (
+                        <div className="mt-3 pl-0 sm:pl-11">
+                          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 max-w-lg">
+                            {entry.photos.map((p, idx) => (
+                              <button
+                                key={p.id}
+                                type="button"
+                                onClick={() =>
+                                  setPreviewGallery({
+                                    items: entry.photos!.map((ph) => ({
+                                      url: ph.url,
+                                      title: ph.title,
+                                      caption: ph.caption,
+                                    })),
+                                    index: idx,
+                                  })
+                                }
+                                className="group border border-slate-200 rounded overflow-hidden bg-slate-50 text-left cursor-pointer hover:border-blue-600 transition-colors"
+                              >
+                                <div className="aspect-[4/3] bg-slate-100 overflow-hidden">
+                                  <img
+                                    src={p.url}
+                                    alt={p.caption || p.title}
+                                    className="w-full h-full object-cover"
+                                  />
+                                </div>
+                                <p className="px-1.5 py-1 text-[10px] font-medium text-slate-700 truncate">
+                                  {p.caption || `Foto ${idx + 1}`}
+                                </p>
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
                     </article>
                   );
                 })}
@@ -1160,31 +1236,84 @@ export function VehicleControlCardModal({
         </div>
       </div>
 
-      {previewPhoto && (
-        <div
-          className="fixed inset-0 z-[60] bg-slate-900/80 flex items-center justify-center p-4 print-hidden"
-          onClick={() => setPreviewPhoto(null)}
-        >
+      {previewGallery && previewGallery.items[previewGallery.index] && (() => {
+        const activePhoto = previewGallery.items[previewGallery.index];
+        const total = previewGallery.items.length;
+        const canNavigate = total > 1;
+        return (
           <div
-            className="max-w-2xl w-full bg-white rounded-md border border-slate-200 overflow-hidden"
-            onClick={(e) => e.stopPropagation()}
+            className="fixed inset-0 z-[60] bg-slate-900/80 flex items-center justify-center p-4 print-hidden"
+            onClick={() => setPreviewGallery(null)}
           >
-            <div className="flex items-center justify-between px-4 py-3 border-b border-slate-200">
-              <p className="text-sm font-semibold text-slate-900 truncate">{previewPhoto.title}</p>
-              <button
-                type="button"
-                onClick={() => setPreviewPhoto(null)}
-                className="p-1 text-slate-500 hover:text-slate-900 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="bg-slate-100 flex items-center justify-center max-h-[75vh] overflow-auto">
-              <img src={previewPhoto.url} alt={previewPhoto.title} className="max-h-[75vh] w-auto object-contain" />
+            <div
+              className="max-w-3xl w-full bg-white rounded-md border border-slate-200 overflow-hidden"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-slate-200">
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold text-slate-900 truncate">
+                    {activePhoto.title}
+                  </p>
+                  {(activePhoto.caption || canNavigate) && (
+                    <p className="text-xs text-slate-500 truncate mt-0.5">
+                      {canNavigate ? `Foto ${previewGallery.index + 1} dari ${total}` : ''}
+                      {canNavigate && activePhoto.caption ? ' · ' : ''}
+                      {activePhoto.caption || ''}
+                    </p>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPreviewGallery(null)}
+                  className="p-1 text-slate-500 hover:text-slate-900 cursor-pointer shrink-0"
+                  aria-label="Tutup preview"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="relative bg-slate-100 flex items-center justify-center max-h-[75vh] min-h-[220px] overflow-auto">
+                {canNavigate && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPreviewGallery((prev) =>
+                        prev
+                          ? { ...prev, index: (prev.index - 1 + prev.items.length) % prev.items.length }
+                          : null,
+                      )
+                    }
+                    className="absolute left-3 top-1/2 -translate-y-1/2 p-2 rounded-full bg-white/90 hover:bg-white text-slate-800 border border-slate-200 shadow-sm cursor-pointer"
+                    aria-label="Foto sebelumnya"
+                  >
+                    <ChevronLeft className="w-5 h-5" />
+                  </button>
+                )}
+                <img
+                  src={activePhoto.url}
+                  alt={activePhoto.caption || activePhoto.title}
+                  className="max-h-[75vh] w-auto object-contain"
+                />
+                {canNavigate && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPreviewGallery((prev) =>
+                        prev
+                          ? { ...prev, index: (prev.index + 1) % prev.items.length }
+                          : null,
+                      )
+                    }
+                    className="absolute right-3 top-1/2 -translate-y-1/2 p-2 rounded-full bg-white/90 hover:bg-white text-slate-800 border border-slate-200 shadow-sm cursor-pointer"
+                    aria-label="Foto berikutnya"
+                  >
+                    <ChevronRight className="w-5 h-5" />
+                  </button>
+                )}
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
     </div>
   );
 }
