@@ -45,14 +45,17 @@ import {
   type BrandingConfig,
 } from '../utils/branding';
 import {
+  deleteFleetLogItemsEntry,
   deleteKirCacheEntry,
   deleteMasterExtrasEntry,
   loadFieldAuditsCache,
+  loadFleetLogItemsCache,
   loadKirCache,
   loadMasterExtrasCache,
   saveAuditMetaCache,
   saveBuildingLocationExtras,
   saveFieldAuditsCache,
+  saveFleetLogItemsEntry,
   saveKirTaxEntry,
   saveKirVehicleEntry,
   saveVehicleExtrasCache,
@@ -60,10 +63,12 @@ import {
   type BuildingLocationCachedExtras,
   type CachedFieldAudit,
   type CachedFieldAuditPhoto,
+  type FleetLogItemsCached,
   type KirCachedFields,
   type VehicleExtrasCached,
 } from '../utils/fleetExtrasCache';
 import { getFieldAuditPhotos, MAX_FIELD_AUDIT_PHOTOS } from '../utils/fieldAuditPhotos';
+import { normalizeServiceItems } from '../utils/serviceItems';
 
 type DbRow = Record<string, unknown>;
 
@@ -168,7 +173,7 @@ function isMissingOptionalColumnError(error: { code?: string; message?: string }
   return (
     error.code === '42703' ||
     error.code === 'PGRST204' ||
-    /kir_|updated_by|category_id|condition_status|planned_location|placement_remarks|'photos'|column .*photos/i.test(
+    /kir_|updated_by|category_id|condition_status|planned_location|placement_remarks|'photos'|column .*photos|service_items|additional_cost|use_manual_total/i.test(
       String(error.message ?? '')
     )
   );
@@ -200,6 +205,7 @@ const OPTIONAL_ROW_KEYS_BY_TABLE: Record<string, readonly string[]> = {
   building_locations: ['category_id', 'condition_status', 'notes', 'updated_by', 'updated_at'],
   asset_categories: ['updated_by', 'updated_at'],
   field_audits: ['photos'],
+  fleet_logs: ['service_items', 'additional_cost', 'use_manual_total'],
 };
 
 function stripOptionalKeys(table: string, rows: DbRow[]): DbRow[] {
@@ -629,10 +635,30 @@ async function fieldAuditToRow(
   };
 }
 
-function fleetLogFromRow(r: DbRow, signedMap: Map<string, string>): FleetLog {
+function fleetLogFromRow(
+  r: DbRow,
+  signedMap: Map<string, string>,
+  cachedItems?: FleetLogItemsCached
+): FleetLog {
   const id = String(r.id);
   const photoPath = optStr(r.photo_path);
   if (photoPath) mediaPathMemory.set(mediaKey('fleet_logs', id, 'photoDataUrl'), photoPath);
+  const hasServiceItemsCol = Object.prototype.hasOwnProperty.call(r, 'service_items');
+  const hasAddCostCol = Object.prototype.hasOwnProperty.call(r, 'additional_cost');
+  const hasManualCol = Object.prototype.hasOwnProperty.call(r, 'use_manual_total');
+  const dbItems = hasServiceItemsCol ? normalizeServiceItems(r.service_items) : [];
+  const effectiveItems = hasServiceItemsCol
+    ? dbItems.length > 0
+      ? dbItems
+      : cachedItems?.serviceItems
+    : cachedItems?.serviceItems;
+  const effectiveAddCost = hasAddCostCol
+    ? optNum(r.additional_cost)
+    : cachedItems?.additionalCost;
+  const effectiveManual = hasManualCol
+    ? Boolean(r.use_manual_total)
+    : cachedItems?.useManualTotal;
+
   return {
     id,
     vehicleId: String(r.vehicle_id),
@@ -645,6 +671,9 @@ function fleetLogFromRow(r: DbRow, signedMap: Map<string, string>): FleetLog {
     workDescription: optStr(r.work_description),
     qty: optNum(r.qty),
     partBrandType: optStr(r.part_brand_type),
+    serviceItems: effectiveItems && effectiveItems.length > 0 ? effectiveItems : undefined,
+    additionalCost: effectiveAddCost && effectiveAddCost !== 0 ? Math.round(effectiveAddCost) : undefined,
+    useManualTotal: effectiveManual || undefined,
     documentStatus: optStr(r.document_status) as ServiceDocumentStatus | undefined,
     cost: num(r.cost, 0),
     status: String(r.status ?? 'Baru') as TicketStatus,
@@ -682,6 +711,9 @@ async function fleetLogToRow(l: FleetLog, actorName?: string): Promise<DbRow> {
     work_description: nullStr(l.workDescription),
     qty: l.qty ?? 1,
     part_brand_type: nullStr(l.partBrandType),
+    service_items: l.serviceItems && l.serviceItems.length > 0 ? l.serviceItems : [],
+    additional_cost: l.additionalCost ? Math.round(l.additionalCost) : 0,
+    use_manual_total: Boolean(l.useManualTotal),
     document_status: l.documentStatus ?? 'PP Rencana',
     cost: Math.round(num(l.cost, 0)),
     status: l.status,
@@ -1229,6 +1261,7 @@ export const supabaseAdapter = {
 
     const kirCache = loadKirCache();
     const masterExtras = loadMasterExtrasCache();
+    const fleetLogItemsCache = loadFleetLogItemsCache();
     const cachedFieldAuditsAll = loadFieldAuditsCache();
     const cachedFieldAuditMap = new Map(cachedFieldAuditsAll.map((a) => [a.id, a]));
     const cachedFieldAudits = fieldAuditRows === null ? cachedFieldAuditsAll : [];
@@ -1378,7 +1411,9 @@ export const supabaseAdapter = {
       taxRecords: taxRows.map((r) =>
         taxFromRow(r, signedMap, kirCache.taxes[String(r.id)], masterExtras.taxes[String(r.id)])
       ),
-      fleetLogs: fleetLogRows.map((r) => fleetLogFromRow(r, signedMap)),
+      fleetLogs: fleetLogRows.map((r) =>
+        fleetLogFromRow(r, signedMap, fleetLogItemsCache[String(r.id)])
+      ),
       vehicleLoans: loanRows.map((r) => loanFromRow(r, signedMap)),
       spareKeyLogs: spareKeyRows.map(spareKeyFromRow),
       fieldAudits: hydratedFieldAudits,
@@ -1500,6 +1535,7 @@ export const supabaseAdapter = {
       deleteKirCacheEntry('vehicles', id);
       deleteMasterExtrasEntry('vehicles', id);
     }
+    for (const id of dFleetLogs.deletedIds) deleteFleetLogItemsEntry(id);
     for (const id of dBuildingLoc.deletedIds) deleteMasterExtrasEntry('locations', id);
     for (const id of dCategories.deletedIds) deleteMasterExtrasEntry('categories', id);
 
@@ -1518,6 +1554,13 @@ export const supabaseAdapter = {
     }
 
     if (dFleetLogs.changed.length > 0) {
+      for (const l of dFleetLogs.changed) {
+        saveFleetLogItemsEntry(l.id, {
+          serviceItems: l.serviceItems,
+          additionalCost: l.additionalCost,
+          useManualTotal: l.useManualTotal,
+        });
+      }
       const rows = await Promise.all(dFleetLogs.changed.map((l) => fleetLogToRow(l, actorName)));
       await upsertRows('fleet_logs', rows);
     }

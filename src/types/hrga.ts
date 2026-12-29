@@ -171,6 +171,18 @@ export interface VehicleTaxRecord {
   kirPhotoName?: string;
 }
 
+export type ServiceItemUnit = 'pcs' | 'liter' | 'set' | 'jasa' | 'paket' | 'unit';
+
+export interface ServiceLineItem {
+  id: string;
+  name: string;
+  brandType?: string;
+  qty: number;
+  unit: ServiceItemUnit;
+  unitPrice: number; // IDR integer
+  subtotal: number; // qty * unitPrice
+}
+
 export interface FleetLog {
   id: string;
   vehicleId: string;
@@ -180,9 +192,15 @@ export interface FleetLog {
   recordType: FleetRecordType;
   workshop: string;
   odometerKm: number;
-  workDescription?: string; // Uraian Pekerjaan / Sparepart
+  workDescription?: string; // Uraian Pekerjaan / Sparepart (data lama atau ringkasan item)
   qty?: number; // Qty
   partBrandType?: string; // Merk / Tipe
+  /** Rincian multi-item sparepart & jasa dalam satu transaksi servis */
+  serviceItems?: ServiceLineItem[];
+  /** Penyesuaian biaya tambahan (+) atau diskon (-) bila ada */
+  additionalCost?: number;
+  /** True jika total biaya diisi manual (nota gelondongan) */
+  useManualTotal?: boolean;
   documentStatus?: ServiceDocumentStatus; // Status Dokumen ("PP Rencana" vs "Selesai (PP & History)")
   cost: number; // IDR integer
   status: TicketStatus;

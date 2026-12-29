@@ -14,7 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { useHrga } from '../../context/HrgaContext';
-import type { ServiceDocumentStatus, Vehicle } from '../../types/hrga';
+import type { ServiceDocumentStatus, ServiceLineItem, Vehicle } from '../../types/hrga';
 import type { ControlCardMode } from '../../utils/sessionState';
 import {
   daysUntil,
@@ -32,6 +32,7 @@ import { AvailabilityBadge, SpareKeyBadge } from '../ui/UnitBadges';
 import { StatusBadge } from '../ui/StatusBadge';
 import { resolveAppName, resolveLogoUrl, resolveOrgName } from '../../utils/branding';
 import { getFieldAuditPhotos } from '../../utils/fieldAuditPhotos';
+import { ServiceItemsBreakdown } from './ServiceItemsBreakdown';
 
 type GeneralTimelineFilter = 'all' | 'loan' | 'inspection' | 'fieldAudit' | 'key';
 type ServiceDocFilter = 'all' | ServiceDocumentStatus | 'Budget Pajak';
@@ -55,6 +56,9 @@ interface TimelineEntry {
   cost?: number;
   qty?: number;
   partBrandType?: string;
+  serviceItems?: ServiceLineItem[];
+  additionalCost?: number;
+  useManualTotal?: boolean;
   documentStatus?: ServiceDocumentStatus | 'Budget Pajak';
   notes: string;
   actor?: string;
@@ -277,6 +281,9 @@ export function VehicleControlCardModal({
           cost: l.cost,
           qty: l.qty,
           partBrandType: l.partBrandType,
+          serviceItems: l.serviceItems,
+          additionalCost: l.additionalCost,
+          useManualTotal: l.useManualTotal,
           documentStatus: docStatus,
           notes: l.notes,
           actor: l.createdBy,
@@ -1119,6 +1126,15 @@ export function VehicleControlCardModal({
                         <p className="text-xs text-slate-600 leading-relaxed whitespace-pre-line">
                           {entry.notes}
                         </p>
+                        {entry.serviceItems && entry.serviceItems.length > 0 && (
+                          <ServiceItemsBreakdown
+                            items={entry.serviceItems}
+                            additionalCost={entry.additionalCost}
+                            useManualTotal={entry.useManualTotal}
+                            totalCost={entry.cost}
+                            printAlwaysVisible
+                          />
+                        )}
                         <div className="flex flex-wrap items-center gap-3 text-xs">
                           {entry.actor && (
                             <span className="text-slate-500">

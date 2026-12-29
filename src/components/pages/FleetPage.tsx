@@ -23,6 +23,7 @@ import { hrgaService } from '../../services/hrgaService';
 import type {
   FleetRecordType,
   ServiceDocumentStatus,
+  ServiceLineItem,
   TicketStatus,
   Vehicle,
   VehicleAvailabilityStatus,
@@ -51,11 +52,19 @@ import { ServiceHistoryPpPanel } from '../fleet/ServiceHistoryPpPanel';
 import { PlacementPanel } from '../fleet/PlacementPanel';
 import { FieldAuditPanel } from '../fleet/FieldAuditPanel';
 import { VehicleEditModal } from '../fleet/VehicleEditModal';
+import { ServiceItemsEditor } from '../fleet/ServiceItemsEditor';
+import { ServiceItemsBreakdown } from '../fleet/ServiceItemsBreakdown';
 import {
   VehicleLifecycleModal,
   type VehicleLifecycleAction,
   type VehicleLifecycleTarget,
 } from '../fleet/VehicleLifecycleModal';
+import {
+  buildBrandSummaryFromItems,
+  buildWorkDescriptionFromItems,
+  sumServiceItemQty,
+  sumServiceItems,
+} from '../../utils/serviceItems';
 import {
   loadPersistedUiState,
   savePersistedUiState,
@@ -157,6 +166,9 @@ export function FleetPage() {
       partBrandType: '',
       documentStatus: 'PP Rencana' as ServiceDocumentStatus,
       cost: 0,
+      serviceItems: [] as ServiceLineItem[],
+      additionalCost: 0,
+      useManualTotal: false,
       status: 'Menunggu Verifikasi' as TicketStatus,
       notes: '',
     }),
@@ -177,6 +189,11 @@ export function FleetPage() {
   const formWorkDesc = formDraft.workDescription ?? '';
   const formQty = formDraft.qty ?? 1;
   const formPartBrand = formDraft.partBrandType ?? '';
+  const formServiceItems: ServiceLineItem[] = Array.isArray(formDraft.serviceItems)
+    ? formDraft.serviceItems
+    : [];
+  const formAdditionalCost = Number(formDraft.additionalCost) || 0;
+  const formUseManualTotal = Boolean(formDraft.useManualTotal);
   const formDocStatus: ServiceDocumentStatus = isAdminOrDev(role)
     ? formDraft.documentStatus ?? 'PP Rencana'
     : 'PP Rencana';
@@ -192,6 +209,12 @@ export function FleetPage() {
   const setFormWorkDesc = (val: string) => setFormDraft((d) => ({ ...d, workDescription: val }));
   const setFormQty = (val: number) => setFormDraft((d) => ({ ...d, qty: val }));
   const setFormPartBrand = (val: string) => setFormDraft((d) => ({ ...d, partBrandType: val }));
+  const setFormServiceItems = (items: ServiceLineItem[]) =>
+    setFormDraft((d) => ({ ...d, serviceItems: items }));
+  const setFormAdditionalCost = (val: number) =>
+    setFormDraft((d) => ({ ...d, additionalCost: val }));
+  const setFormUseManualTotal = (val: boolean) =>
+    setFormDraft((d) => ({ ...d, useManualTotal: val }));
   const setFormDocStatus = (val: ServiceDocumentStatus) =>
     setFormDraft((d) => ({
       ...d,
@@ -348,6 +371,32 @@ export function FleetPage() {
       return;
     }
 
+    const incompleteItem = formServiceItems.find((it) => !it.name.trim() && it.unitPrice > 0);
+    if (incompleteItem) {
+      notify(
+        'error',
+        'Item belum lengkap',
+        'Isi nama sparepart/pekerjaan pada baris item yang sudah memiliki harga.'
+      );
+      return;
+    }
+
+    const cleanItems = formServiceItems.filter((it) => it.name.trim().length > 0);
+    const hasItems = cleanItems.length > 0;
+    const autoItemsTotal = Math.max(0, sumServiceItems(cleanItems) + formAdditionalCost);
+    const effectiveCost =
+      hasItems && !formUseManualTotal ? autoItemsTotal : Math.max(0, Number(formCost) || 0);
+    const effectiveWorkDesc =
+      formWorkDesc.trim() ||
+      (hasItems ? buildWorkDescriptionFromItems(cleanItems) : '') ||
+      formNotes.trim() ||
+      '-';
+    const effectiveQty = hasItems
+      ? sumServiceItemQty(cleanItems) || cleanItems.length
+      : Math.max(1, Number(formQty) || 1);
+    const effectiveBrand =
+      formPartBrand.trim() || (hasItems ? buildBrandSummaryFromItems(cleanItems) : undefined);
+
     const ok = addFleetLog({
       vehicleId: formVehicleId,
       unitCode: targetVeh?.unitCode,
@@ -356,13 +405,16 @@ export function FleetPage() {
       recordType: formType,
       workshop: formWorkshop.trim() || 'Internal Pool HRGA',
       odometerKm: formKm,
-      workDescription: formWorkDesc.trim() || formNotes.trim() || '-',
-      qty: Math.max(1, Number(formQty) || 1),
-      partBrandType: formPartBrand.trim() || undefined,
+      workDescription: effectiveWorkDesc,
+      qty: effectiveQty,
+      partBrandType: effectiveBrand,
+      serviceItems: hasItems ? cleanItems : undefined,
+      additionalCost: formAdditionalCost !== 0 ? formAdditionalCost : undefined,
+      useManualTotal: formUseManualTotal || undefined,
       documentStatus: formDocStatus,
-      cost: formCost,
+      cost: effectiveCost,
       status: formStatus,
-      notes: formNotes.trim() || formWorkDesc.trim() || '-',
+      notes: formNotes.trim() || effectiveWorkDesc,
       photoDataUrl: formPhotoUrl,
       photoName: formPhotoName,
       ...(formType === 'Inspeksi Rutin' ? { checklist } : {}),
@@ -1217,6 +1269,15 @@ export function FleetPage() {
                               </div>
                             </div>
 
+                            {log.serviceItems && log.serviceItems.length > 0 && (
+                              <ServiceItemsBreakdown
+                                items={log.serviceItems}
+                                additionalCost={log.additionalCost}
+                                useManualTotal={log.useManualTotal}
+                                totalCost={log.cost}
+                              />
+                            )}
+
                             {log.checklist && (
                               <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs pt-1">
                                 {CHECKLIST_LABELS.map((item) => {
@@ -1409,7 +1470,7 @@ export function FleetPage() {
       {tab === 'form' && (
         <form
           onSubmit={handleSubmit}
-          className="max-w-3xl bg-white border border-slate-200 rounded-md overflow-hidden"
+          className="max-w-5xl bg-white border border-slate-200 rounded-md overflow-hidden"
         >
           <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-start justify-between gap-2">
             <div>
@@ -1519,18 +1580,6 @@ export function FleetPage() {
               </div>
 
               <div>
-                <label htmlFor="fleet-cost" className="block text-xs font-medium text-slate-700 mb-1.5">
-                  Nominal Biaya (Rupiah)
-                </label>
-                <CurrencyInput
-                  id="fleet-cost"
-                  value={formCost}
-                  onChange={setFormCost}
-                  placeholder="0"
-                />
-              </div>
-
-              <div>
                 <label htmlFor="fleet-status" className="block text-xs font-medium text-slate-700 mb-1.5">
                   Status Catatan
                 </label>
@@ -1548,47 +1597,73 @@ export function FleetPage() {
                 </select>
               </div>
 
+              <div>
+                <label htmlFor="fleet-cost" className="block text-xs font-medium text-slate-700 mb-1.5">
+                  {formServiceItems.length > 0 && !formUseManualTotal
+                    ? 'Nominal Total (Otomatis dari item)'
+                    : 'Nominal Biaya (Rupiah)'}
+                </label>
+                {formServiceItems.length > 0 && !formUseManualTotal ? (
+                  <div className="w-full h-11 lg:h-10 px-3 rounded-md border border-blue-200 bg-blue-50/70 flex items-center text-sm font-mono tabular-nums font-bold text-blue-900">
+                    {formatRupiah(
+                      Math.max(0, sumServiceItems(formServiceItems) + formAdditionalCost)
+                    )}
+                  </div>
+                ) : (
+                  <CurrencyInput
+                    id="fleet-cost"
+                    value={formCost}
+                    onChange={setFormCost}
+                    placeholder="0"
+                  />
+                )}
+              </div>
+
               <div className="sm:col-span-2">
                 <label htmlFor="fleet-work-desc" className="block text-xs font-medium text-slate-700 mb-1.5">
-                  Uraian Pekerjaan / Sparepart
+                  Uraian Ringkas Pekerjaan / Sparepart (Opsional bila memakai rincian item)
                 </label>
                 <input
                   id="fleet-work-desc"
                   type="text"
                   value={formWorkDesc}
                   onChange={(e) => setFormWorkDesc(e.target.value)}
-                  placeholder="Contoh: Ganti oli mesin, filter oli, dan kampas rem depan"
+                  placeholder="Contoh: Servis berkala 50.000 km & penggantian rem depan"
                   className="w-full h-11 lg:h-10 px-3 rounded-md border border-slate-300 bg-white text-sm text-slate-900"
                 />
               </div>
 
-              <div>
-                <label htmlFor="fleet-qty" className="block text-xs font-medium text-slate-700 mb-1.5">
-                  Qty
-                </label>
-                <input
-                  id="fleet-qty"
-                  type="number"
-                  min={1}
-                  value={formQty}
-                  onChange={(e) => setFormQty(Number(e.target.value) || 1)}
-                  className="w-full h-11 lg:h-10 px-3 rounded-md border border-slate-300 bg-white text-sm font-mono tabular-nums text-slate-900"
-                />
-              </div>
+              {formServiceItems.length === 0 && (
+                <>
+                  <div>
+                    <label htmlFor="fleet-qty" className="block text-xs font-medium text-slate-700 mb-1.5">
+                      Qty
+                    </label>
+                    <input
+                      id="fleet-qty"
+                      type="number"
+                      min={1}
+                      value={formQty}
+                      onChange={(e) => setFormQty(Number(e.target.value) || 1)}
+                      className="w-full h-11 lg:h-10 px-3 rounded-md border border-slate-300 bg-white text-sm font-mono tabular-nums text-slate-900"
+                    />
+                  </div>
 
-              <div>
-                <label htmlFor="fleet-part-brand" className="block text-xs font-medium text-slate-700 mb-1.5">
-                  Merk / Tipe Sparepart (Opsional)
-                </label>
-                <input
-                  id="fleet-part-brand"
-                  type="text"
-                  value={formPartBrand}
-                  onChange={(e) => setFormPartBrand(e.target.value)}
-                  placeholder="Contoh: TMO 5W-30 / Akebono"
-                  className="w-full h-11 lg:h-10 px-3 rounded-md border border-slate-300 bg-white text-sm text-slate-900"
-                />
-              </div>
+                  <div>
+                    <label htmlFor="fleet-part-brand" className="block text-xs font-medium text-slate-700 mb-1.5">
+                      Merk / Tipe Sparepart (Opsional)
+                    </label>
+                    <input
+                      id="fleet-part-brand"
+                      type="text"
+                      value={formPartBrand}
+                      onChange={(e) => setFormPartBrand(e.target.value)}
+                      placeholder="Contoh: TMO 5W-30 / Akebono"
+                      className="w-full h-11 lg:h-10 px-3 rounded-md border border-slate-300 bg-white text-sm text-slate-900"
+                    />
+                  </div>
+                </>
+              )}
 
               <div className="sm:col-span-2">
                 <label htmlFor="fleet-doc-status" className="block text-xs font-medium text-slate-700 mb-1.5">
@@ -1615,6 +1690,19 @@ export function FleetPage() {
                 )}
               </div>
             </div>
+
+            {formType !== 'Inspeksi Rutin' && (
+              <ServiceItemsEditor
+                items={formServiceItems}
+                onChange={setFormServiceItems}
+                additionalCost={formAdditionalCost}
+                onAdditionalCostChange={setFormAdditionalCost}
+                useManualTotal={formUseManualTotal}
+                onUseManualTotalChange={setFormUseManualTotal}
+                manualTotal={formCost}
+                onManualTotalChange={setFormCost}
+              />
+            )}
 
             {formType === 'Inspeksi Rutin' && (
               <div className="pt-3 border-t border-slate-200">

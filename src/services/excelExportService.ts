@@ -2,6 +2,7 @@ import * as XLSX from 'xlsx';
 import type { HrgaDatabase } from '../types/hrga';
 import { getTodayIsoDate } from '../utils/format';
 import { resolveAppName, resolveOrgName } from '../utils/branding';
+import { formatServiceItemsForExcel } from '../utils/serviceItems';
 
 export interface ExcelExportMeta {
   dataSourceLabel: string;
@@ -257,6 +258,9 @@ export function exportDatabaseToXlsx(
     'Bengkel / Vendor',
     'KM Servis',
     'Biaya (Rp)',
+    'Biaya Tambahan / Diskon (Rp)',
+    'Jumlah Item',
+    'Rincian Item Sparepart / Jasa',
     'Status Dokumen',
     'Status Tiket',
     'Catatan',
@@ -281,6 +285,9 @@ export function exportDatabaseToXlsx(
       l.workshop,
       l.odometerKm,
       l.cost,
+      l.additionalCost ?? 0,
+      l.serviceItems?.length ?? 0,
+      formatServiceItemsForExcel(l.serviceItems),
       l.documentStatus ??
         (l.status === 'Selesai / Disetujui' ? 'Selesai (PP & History)' : 'PP Rencana'),
       l.status,
@@ -291,6 +298,43 @@ export function exportDatabaseToXlsx(
       l.updatedAt,
     ];
   });
+
+  // 4b. Service Line Items (Detail_Item_Servis)
+  const serviceItemHeaders = [
+    'ID Item',
+    'ID Log Servis',
+    'ID Unit',
+    'Nopol Aktif',
+    'Tanggal',
+    'Bengkel / Vendor',
+    'Nama Sparepart / Pekerjaan',
+    'Merk / Tipe',
+    'Qty',
+    'Satuan',
+    'Harga Satuan (Rp)',
+    'Subtotal (Rp)',
+  ];
+  const serviceItemRows: Array<Array<string | number>> = [];
+  for (const l of db.fleetLogs) {
+    if (!l.serviceItems || l.serviceItems.length === 0) continue;
+    const v = vehicleMap.get(l.vehicleId);
+    for (const item of l.serviceItems) {
+      serviceItemRows.push([
+        item.id,
+        l.id,
+        l.unitCode ?? v?.unitCode ?? '',
+        l.plateNumber ?? v?.plateNumber ?? '',
+        l.date,
+        l.workshop,
+        item.name,
+        item.brandType ?? '',
+        item.qty,
+        item.unit,
+        item.unitPrice,
+        item.subtotal,
+      ]);
+    }
+  }
 
   // 5. Vehicle Loans
   const loanHeaders = [
@@ -480,6 +524,7 @@ export function exportDatabaseToXlsx(
     { name: 'Vehicle_Tax_Records', headers: taxHeaders, rows: taxRows },
     { name: 'Field_Audits', headers: auditHeaders, rows: auditRows },
     { name: 'Riwayat_Servis_PP', headers: fleetLogHeaders, rows: fleetLogRows },
+    { name: 'Detail_Item_Servis', headers: serviceItemHeaders, rows: serviceItemRows },
     { name: 'Peminjaman_Armada', headers: loanHeaders, rows: loanRows },
     { name: 'Kunci_Cadangan', headers: keyHeaders, rows: keyRows },
     { name: 'Lokasi_Penempatan', headers: placementLocHeaders, rows: placementLocRows },

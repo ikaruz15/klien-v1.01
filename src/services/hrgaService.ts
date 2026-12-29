@@ -17,6 +17,7 @@ import {
   type ExcelExportResult,
 } from './excelExportService';
 import { isSupabaseConfigured } from '../utils/appConfig';
+import { formatServiceItemsForExcel } from '../utils/serviceItems';
 import {
   daysUntil,
   downloadTextFile,
@@ -280,6 +281,8 @@ export const hrgaService = {
       'Bengkel / Vendor',
       'KM Servis',
       'Biaya (IDR)',
+      'Jumlah Item',
+      'Rincian Item Sparepart / Jasa',
       'Status Dokumen',
       'Status Tiket',
       'Catatan',
@@ -301,6 +304,8 @@ export const hrgaService = {
         l.workshop,
         l.odometerKm,
         l.cost,
+        l.serviceItems?.length ?? 0,
+        formatServiceItemsForExcel(l.serviceItems),
         l.documentStatus ??
           (l.status === 'Selesai / Disetujui' ? 'Selesai (PP & History)' : 'PP Rencana'),
         l.status,

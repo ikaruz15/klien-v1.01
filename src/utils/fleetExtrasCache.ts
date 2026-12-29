@@ -1,4 +1,4 @@
-import type { FieldAuditRecord } from '../types/hrga';
+import type { FieldAuditRecord, ServiceLineItem } from '../types/hrga';
 
 const FIELD_AUDITS_CACHE_KEY = 'hrga_ops_field_audits_cache_v1';
 const KIR_CACHE_KEY = 'hrga_ops_kir_cache_v1';
@@ -232,3 +232,63 @@ export function deleteMasterExtrasEntry(
   }
 }
 
+const FLEET_LOG_ITEMS_CACHE_KEY = 'hrga_ops_fleet_log_items_cache_v1';
+
+export interface FleetLogItemsCached {
+  serviceItems?: ServiceLineItem[];
+  additionalCost?: number;
+  useManualTotal?: boolean;
+}
+
+type FleetLogItemsCacheStore = Record<string, FleetLogItemsCached>;
+
+function readFleetLogItemsStore(): FleetLogItemsCacheStore {
+  try {
+    const raw = window.localStorage.getItem(FLEET_LOG_ITEMS_CACHE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as FleetLogItemsCacheStore) : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeFleetLogItemsStore(store: FleetLogItemsCacheStore): void {
+  try {
+    window.localStorage.setItem(FLEET_LOG_ITEMS_CACHE_KEY, JSON.stringify(store));
+  } catch {
+    // Abaikan jika quota browser penuh
+  }
+}
+
+export function loadFleetLogItemsCache(): FleetLogItemsCacheStore {
+  return readFleetLogItemsStore();
+}
+
+export function saveFleetLogItemsEntry(logId: string, entry: FleetLogItemsCached): void {
+  if (!logId) return;
+  const store = readFleetLogItemsStore();
+  if (
+    (!entry.serviceItems || entry.serviceItems.length === 0) &&
+    !entry.additionalCost &&
+    !entry.useManualTotal
+  ) {
+    delete store[logId];
+  } else {
+    store[logId] = {
+      serviceItems: entry.serviceItems && entry.serviceItems.length > 0 ? entry.serviceItems : undefined,
+      additionalCost: entry.additionalCost ? Math.round(entry.additionalCost) : undefined,
+      useManualTotal: entry.useManualTotal || undefined,
+    };
+  }
+  writeFleetLogItemsStore(store);
+}
+
+export function deleteFleetLogItemsEntry(logId: string): void {
+  if (!logId) return;
+  const store = readFleetLogItemsStore();
+  if (logId in store) {
+    delete store[logId];
+    writeFleetLogItemsStore(store);
+  }
+}

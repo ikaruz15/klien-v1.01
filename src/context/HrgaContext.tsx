@@ -1710,11 +1710,30 @@ export function HrgaProvider({ children }: { children: ReactNode }) {
       if (documentStatus === 'Selesai (PP & History)' && isAdminOrDev(role)) {
         status = 'Selesai / Disetujui';
       }
+      const cleanItems = (log.serviceItems ?? []).filter((it) => it.name.trim().length > 0);
+      const hasItems = cleanItems.length > 0;
+      const derivedWorkDesc = hasItems
+        ? cleanItems.map((i) => `${i.name.trim()} (${i.qty} ${i.unit})`).join(', ')
+        : undefined;
+      const derivedBrands = hasItems
+        ? Array.from(
+            new Set(cleanItems.map((i) => i.brandType?.trim()).filter((b): b is string => Boolean(b)))
+          ).join(', ')
+        : undefined;
+      const derivedQty = hasItems
+        ? cleanItems.reduce((sum, i) => sum + (Number.isFinite(i.qty) && i.qty > 0 ? i.qty : 0), 0)
+        : undefined;
+
       const newLog: FleetLog = {
         ...log,
         unitCode: log.unitCode || veh?.unitCode,
         plateNumber: log.plateNumber || veh?.plateNumber,
-        workDescription: log.workDescription?.trim() || log.notes,
+        workDescription: log.workDescription?.trim() || derivedWorkDesc || log.notes,
+        qty: hasItems ? derivedQty || cleanItems.length : log.qty,
+        partBrandType: log.partBrandType?.trim() || derivedBrands || undefined,
+        serviceItems: hasItems ? cleanItems : undefined,
+        additionalCost: log.additionalCost ? Math.round(log.additionalCost) : undefined,
+        useManualTotal: log.useManualTotal || undefined,
         documentStatus,
         status,
         id: generateId('FLG'),
@@ -1758,8 +1777,13 @@ export function HrgaProvider({ children }: { children: ReactNode }) {
       const documentStatus: ServiceDocumentStatus =
         log.documentStatus ??
         (log.status === 'Selesai / Disetujui' ? 'Selesai (PP & History)' : 'PP Rencana');
+      const cleanItems = (log.serviceItems ?? []).filter((it) => it.name.trim().length > 0);
+      const hasItems = cleanItems.length > 0;
       const updated: FleetLog = {
         ...log,
+        serviceItems: hasItems ? cleanItems : undefined,
+        additionalCost: log.additionalCost ? Math.round(log.additionalCost) : undefined,
+        useManualTotal: log.useManualTotal || undefined,
         documentStatus,
         updatedAt: now,
         updatedBy: actorName,

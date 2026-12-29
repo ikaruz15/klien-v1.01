@@ -6,6 +6,7 @@ import type {
   HrgaDatabase,
   PlacementLocation,
   ServiceDocumentStatus,
+  ServiceLineItem,
   SpareKeyAuditLog,
   SpareKeyState,
   TicketStatus,
@@ -21,6 +22,13 @@ import {
   resolveCanonicalLocation,
   UNASSIGNED_LOCATION_LABEL,
 } from '../utils/placement';
+import {
+  buildBrandSummaryFromItems,
+  buildWorkDescriptionFromItems,
+  parseServiceItemsFromExcel,
+  sumServiceItemQty,
+  sumServiceItems,
+} from '../utils/serviceItems';
 
 export const IMPORT_KEEP_UNVERIFIED = '__UNVERIFIED__';
 
@@ -240,6 +248,8 @@ export const IMPORT_DATASETS: DatasetMeta[] = [
       'qty',
       'merk_tipe_part',
       'biaya',
+      'biaya_tambahan',
+      'rincian_item',
       'bengkel',
       'status_dokumen',
       'jenis_catatan',
@@ -256,6 +266,8 @@ export const IMPORT_DATASETS: DatasetMeta[] = [
       { key: 'qty', label: 'Qty', aliases: ['qty', 'jumlah_unit', 'kuantitas', 'jml', 'quantity'] },
       { key: 'merk_tipe_part', label: 'Merk / Tipe (Sparepart)', aliases: ['merk_tipe', 'merk_tipe_part', 'merk_part', 'tipe_part', 'merek_sparepart', 'brand_part', 'part_brand'] },
       { key: 'biaya', label: 'Biaya (Rp)', aliases: ['biaya', 'nominal', 'total', 'harga', 'jumlah', 'cost', 'amount', 'total_biaya'] },
+      { key: 'biaya_tambahan', label: 'Biaya Tambahan / Diskon (Rp)', aliases: ['biaya_tambahan', 'biaya_tambahan_diskon', 'diskon', 'adjustment', 'additional_cost'] },
+      { key: 'rincian_item', label: 'Rincian Multi-Item (Opsional)', aliases: ['rincian_item', 'rincian_item_sparepart_jasa', 'detail_item', 'service_items', 'item_servis', 'daftar_item', 'sparepart_detail', 'detail_sparepart'] },
       { key: 'bengkel', label: 'Bengkel / Vendor', aliases: ['bengkel_vendor', 'bengkel', 'vendor', 'tempat', 'lokasi', 'workshop', 'toko', 'samsat'] },
       { key: 'status_dokumen', label: 'Status Dokumen (PP Rencana / Selesai)', aliases: ['status_dokumen', 'status_pp', 'dokumen', 'document_status', 'jenis_pp', 'tahap_pp'] },
       { key: 'jenis_catatan', label: 'Jenis Catatan', aliases: ['jenis_catatan', 'jenis', 'kategori', 'type', 'record_type', 'layanan'] },
@@ -270,9 +282,11 @@ export const IMPORT_DATASETS: DatasetMeta[] = [
       tanggal: getTodayIsoDate(),
       km_servis: 48900,
       uraian_pekerjaan: 'Ganti oli mesin & filter oli',
-      qty: 4,
-      merk_tipe_part: 'TMO 5W-30 Full Synthetic',
-      biaya: 1450000,
+      qty: 5,
+      merk_tipe_part: 'TMO 5W-30 Full Synthetic, Toyota Genuine',
+      biaya: 885000,
+      biaya_tambahan: 0,
+      rincian_item: 'Oli Mesin [TMO 5W-30] x4 liter @150000; Filter Oli [Toyota Genuine] x1 pcs @85000; Jasa Ganti Oli x1 jasa @200000',
       bengkel: 'Auto2000 Sudirman',
       status_dokumen: 'Selesai (PP & History)',
       jenis_catatan: 'Servis Berkala',
@@ -1018,9 +1032,24 @@ export function evaluateMappedRows(
       const qtyRaw = getField(raw, 'qty');
       const qty = qtyRaw === '' ? 1 : parseNumber(qtyRaw);
       const costRaw = getField(raw, 'biaya');
-      const cost = costRaw === '' ? 0 : parseNumber(costRaw);
-      const workDescription = normalizeStr(getField(raw, 'uraian_pekerjaan'));
-      const partBrandType = normalizeStr(getField(raw, 'merk_tipe_part'));
+      const costParsed = costRaw === '' ? null : parseNumber(costRaw);
+      const addCostRaw = getField(raw, 'biaya_tambahan');
+      const additionalCostParsed = addCostRaw === '' ? 0 : parseNumber(addCostRaw) ?? 0;
+      const rawItemsText = normalizeStr(getField(raw, 'rincian_item'));
+      const parsedItems = rawItemsText ? parseServiceItemsFromExcel(rawItemsText) : [];
+      const hasItems = parsedItems.length > 0;
+      const autoCost = hasItems
+        ? Math.max(0, sumServiceItems(parsedItems) + additionalCostParsed)
+        : 0;
+      const cost = costParsed !== null && costParsed > 0 ? costParsed : hasItems ? autoCost : (costParsed ?? 0);
+      const workDescription =
+        normalizeStr(getField(raw, 'uraian_pekerjaan')) ||
+        (hasItems ? buildWorkDescriptionFromItems(parsedItems) : '');
+      const partBrandType =
+        normalizeStr(getField(raw, 'merk_tipe_part')) ||
+        (hasItems ? buildBrandSummaryFromItems(parsedItems) ?? '' : '');
+      const finalQty =
+        qtyRaw === '' && hasItems ? sumServiceItemQty(parsedItems) || parsedItems.length : (qty ?? 1);
       const rawDocStatus = normalizeStr(getField(raw, 'status_dokumen'));
       const rawStatus = normalizeStr(getField(raw, 'status'));
       const fallbackStatus = mapStatusAlias(
@@ -1038,7 +1067,7 @@ export function evaluateMappedRows(
       }
       if (km === null || km < 0) errors.push('Nilai KM tidak valid');
       if (qty === null || qty < 0) errors.push('Nilai Qty tidak valid');
-      if (cost === null || cost < 0) errors.push('Nominal biaya tidak valid');
+      if (costParsed !== null && costParsed < 0) errors.push('Nominal biaya tidak valid');
 
       const duplicate = Boolean(code && existingFleetLogIds.has(code));
       const baseNote = normalizeStr(getField(raw, 'catatan')) || workDescription;
@@ -1048,7 +1077,7 @@ export function evaluateMappedRows(
         status: errors.length > 0 ? 'error' : duplicate ? 'duplicate' : 'valid',
         errors,
         duplicateKey: code || `${date}|${matched?.unitCode ?? plate}|${recType}`,
-        summary: `${date ?? '-'} · ${matched?.unitCode ?? unitCode} (${matched?.plateNumber ?? plate}) · ${workDescription || recType} · ${documentStatus}`,
+        summary: `${date ?? '-'} · ${matched?.unitCode ?? unitCode} (${matched?.plateNumber ?? plate}) · ${workDescription || recType}${hasItems ? ` [${parsedItems.length} item]` : ''} · ${documentStatus}`,
         normalized: {
           id: code || generateId('FLG'),
           vehicleId: matched?.id ?? '',
@@ -1059,10 +1088,12 @@ export function evaluateMappedRows(
           workshop,
           odometerKm: km ?? 0,
           workDescription: workDescription || baseNote || '-',
-          qty: qty ?? 1,
+          qty: finalQty,
           partBrandType: partBrandType || undefined,
+          serviceItems: hasItems ? parsedItems : undefined,
+          additionalCost: additionalCostParsed !== 0 ? Math.round(additionalCostParsed) : undefined,
           documentStatus,
-          cost: cost ?? 0,
+          cost,
           status,
           notes: joinNotes(baseNote, extraNotes),
           createdBy: normalizeStr(getField(raw, 'petugas')) || 'Import Excel (Admin)',
@@ -1520,6 +1551,8 @@ export function applyImportRows(
         workDescription: n.workDescription as string | undefined,
         qty: typeof n.qty === 'number' ? n.qty : undefined,
         partBrandType: n.partBrandType as string | undefined,
+        serviceItems: Array.isArray(n.serviceItems) ? (n.serviceItems as ServiceLineItem[]) : undefined,
+        additionalCost: typeof n.additionalCost === 'number' ? n.additionalCost : undefined,
         documentStatus: n.documentStatus as ServiceDocumentStatus | undefined,
         cost: Number(n.cost),
         status: n.status as TicketStatus,

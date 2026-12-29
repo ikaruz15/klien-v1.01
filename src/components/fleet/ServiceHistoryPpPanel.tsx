@@ -1,9 +1,11 @@
-import { useMemo, useState } from 'react';
-import { CheckCircle2, Plus, Search } from 'lucide-react';
+import { Fragment, useMemo, useState } from 'react';
+import { CheckCircle2, ChevronDown, ChevronUp, Package, Plus, Search } from 'lucide-react';
 import { useHrga } from '../../context/HrgaContext';
 import type { ServiceDocumentStatus } from '../../types/hrga';
 import { formatDateId, formatNumberId, formatRupiah } from '../../utils/format';
 import { isAdminOrDev } from '../../utils/permissions';
+import { getServiceItemsSearchText } from '../../utils/serviceItems';
+import { ServiceItemsBreakdown } from './ServiceItemsBreakdown';
 
 interface ServiceHistoryPpPanelProps {
   onOpenControlCard: (vehicleId: string, mode: 'general' | 'service') => void;
@@ -20,6 +22,16 @@ export function ServiceHistoryPpPanel({
   const [searchQuery, setSearchQuery] = useState('');
   const [docStatusFilter, setDocStatusFilter] = useState<'all' | ServiceDocumentStatus>('all');
   const [yearFilter, setYearFilter] = useState<string>('all');
+  const [expandedRowIds, setExpandedRowIds] = useState<Set<string>>(() => new Set());
+
+  function toggleRowExpand(id: string) {
+    setExpandedRowIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
 
   const vehMap = useMemo(() => new Map(db.vehicles.map((v) => [v.id, v])), [db.vehicles]);
 
@@ -56,7 +68,7 @@ export function ServiceHistoryPpPanel({
         if (docStatusFilter !== 'all' && l.resolvedDocStatus !== docStatusFilter) return false;
         if (yearFilter !== 'all' && !l.date.startsWith(yearFilter)) return false;
         if (q) {
-          const hay = `${l.resolvedUnitCode} ${l.resolvedPlate} ${l.resolvedWork} ${l.partBrandType ?? ''} ${l.workshop} ${l.recordType} ${l.resolvedDocStatus}`.toLowerCase();
+          const hay = `${l.resolvedUnitCode} ${l.resolvedPlate} ${l.resolvedWork} ${l.partBrandType ?? ''} ${getServiceItemsSearchText(l.serviceItems)} ${l.workshop} ${l.recordType} ${l.resolvedDocStatus}`.toLowerCase();
           if (!hay.includes(q)) return false;
         }
         return true;
@@ -170,70 +182,107 @@ export function ServiceHistoryPpPanel({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200">
-                  {filtered.map((item) => (
-                    <tr key={item.id} className="hover:bg-slate-50/70">
-                      <td className="py-3 px-4 whitespace-nowrap">
-                        <button
-                          type="button"
-                          onClick={() => onOpenControlCard(item.vehicleId, 'service')}
-                          className="inline-flex items-center px-2 py-0.5 rounded bg-slate-900 hover:bg-blue-800 text-white font-mono text-[11px] font-semibold cursor-pointer"
-                          title="Buka Control Card History Servis"
-                        >
-                          {item.resolvedUnitCode}
-                        </button>
-                      </td>
-                      <td className="py-3 px-4 font-mono font-semibold text-slate-900 whitespace-nowrap">
-                        {item.resolvedPlate}
-                      </td>
-                      <td className="py-3 px-4 font-mono tabular-nums text-slate-700 whitespace-nowrap">
-                        {formatDateId(item.date)}
-                      </td>
-                      <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-700 whitespace-nowrap">
-                        {formatNumberId(item.odometerKm)}
-                      </td>
-                      <td className="py-3 px-4 max-w-xs">
-                        <p className="font-medium text-slate-900">{item.resolvedWork}</p>
-                        <p className="text-[11px] text-slate-500">{item.recordType}</p>
-                      </td>
-                      <td className="py-3 px-4 text-center font-mono tabular-nums text-slate-700">
-                        {item.qty ?? 1}
-                      </td>
-                      <td className="py-3 px-4 text-slate-600">{item.partBrandType || '-'}</td>
-                      <td className="py-3 px-4 text-right font-mono tabular-nums font-semibold text-slate-900 whitespace-nowrap">
-                        {formatRupiah(item.cost)}
-                      </td>
-                      <td className="py-3 px-4 text-slate-700">{item.workshop}</td>
-                      <td className="py-3 px-4 whitespace-nowrap">
-                        <span
-                          className={`inline-flex px-2 py-0.5 rounded text-[11px] font-medium border ${
-                            item.resolvedDocStatus === 'Selesai (PP & History)'
-                              ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                              : 'bg-amber-50 text-amber-900 border-amber-200'
-                          }`}
-                        >
-                          {item.resolvedDocStatus}
-                        </span>
-                      </td>
-                      {canApprove && (
-                        <td className="py-3 px-4 text-right whitespace-nowrap">
-                          {item.resolvedDocStatus === 'PP Rencana' ? (
+                  {filtered.map((item) => {
+                    const hasItems = Boolean(item.serviceItems && item.serviceItems.length > 0);
+                    const isExpanded = expandedRowIds.has(item.id);
+                    return (
+                      <Fragment key={item.id}>
+                        <tr className="hover:bg-slate-50/70">
+                          <td className="py-3 px-4 whitespace-nowrap">
                             <button
                               type="button"
-                              onClick={() =>
-                                updateFleetLogDocumentStatus(item.id, 'Selesai (PP & History)')
-                              }
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-medium cursor-pointer"
+                              onClick={() => onOpenControlCard(item.vehicleId, 'service')}
+                              className="inline-flex items-center px-2 py-0.5 rounded bg-slate-900 hover:bg-blue-800 text-white font-mono text-[11px] font-semibold cursor-pointer"
+                              title="Buka Control Card History Servis"
                             >
-                              <CheckCircle2 className="w-3 h-3" />
-                              Selesaikan
+                              {item.resolvedUnitCode}
                             </button>
-                          ) : (
-                            <span className="text-[11px] text-slate-400">Final</span>
+                          </td>
+                          <td className="py-3 px-4 font-mono font-semibold text-slate-900 whitespace-nowrap">
+                            {item.resolvedPlate}
+                          </td>
+                          <td className="py-3 px-4 font-mono tabular-nums text-slate-700 whitespace-nowrap">
+                            {formatDateId(item.date)}
+                          </td>
+                          <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-700 whitespace-nowrap">
+                            {formatNumberId(item.odometerKm)}
+                          </td>
+                          <td className="py-3 px-4 max-w-xs">
+                            <p className="font-medium text-slate-900">{item.resolvedWork}</p>
+                            <div className="flex flex-wrap items-center gap-2 mt-0.5">
+                              <span className="text-[11px] text-slate-500">{item.recordType}</span>
+                              {hasItems && (
+                                <button
+                                  type="button"
+                                  onClick={() => toggleRowExpand(item.id)}
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-blue-200 bg-blue-50/70 hover:bg-blue-50 text-blue-900 text-[10px] font-medium cursor-pointer"
+                                  aria-expanded={isExpanded}
+                                >
+                                  <Package className="w-3 h-3" />
+                                  {item.serviceItems!.length} item sparepart/jasa
+                                  {isExpanded ? (
+                                    <ChevronUp className="w-3 h-3" />
+                                  ) : (
+                                    <ChevronDown className="w-3 h-3" />
+                                  )}
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                          <td className="py-3 px-4 text-center font-mono tabular-nums text-slate-700">
+                            {item.qty ?? 1}
+                          </td>
+                          <td className="py-3 px-4 text-slate-600">{item.partBrandType || '-'}</td>
+                          <td className="py-3 px-4 text-right font-mono tabular-nums font-semibold text-slate-900 whitespace-nowrap">
+                            {formatRupiah(item.cost)}
+                          </td>
+                          <td className="py-3 px-4 text-slate-700">{item.workshop}</td>
+                          <td className="py-3 px-4 whitespace-nowrap">
+                            <span
+                              className={`inline-flex px-2 py-0.5 rounded text-[11px] font-medium border ${
+                                item.resolvedDocStatus === 'Selesai (PP & History)'
+                                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                  : 'bg-amber-50 text-amber-900 border-amber-200'
+                              }`}
+                            >
+                              {item.resolvedDocStatus}
+                            </span>
+                          </td>
+                          {canApprove && (
+                            <td className="py-3 px-4 text-right whitespace-nowrap">
+                              {item.resolvedDocStatus === 'PP Rencana' ? (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    updateFleetLogDocumentStatus(item.id, 'Selesai (PP & History)')
+                                  }
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-medium cursor-pointer"
+                                >
+                                  <CheckCircle2 className="w-3 h-3" />
+                                  Selesaikan
+                                </button>
+                              ) : (
+                                <span className="text-[11px] text-slate-400">Final</span>
+                              )}
+                            </td>
                           )}
-                        </td>
-                      )}
-                    </tr>
-                  ))}
+                        </tr>
+                        {hasItems && isExpanded && (
+                          <tr className="bg-slate-50/60">
+                            <td colSpan={canApprove ? 11 : 10} className="py-3 px-6">
+                              <ServiceItemsBreakdown
+                                items={item.serviceItems!}
+                                additionalCost={item.additionalCost}
+                                useManualTotal={item.useManualTotal}
+                                totalCost={item.cost}
+                                defaultExpanded
+                              />
+                            </td>
+                          </tr>
+                        )}
+                      </Fragment>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -275,6 +324,14 @@ export function ServiceHistoryPpPanel({
                     {item.workshop} · Qty: {item.qty ?? 1}
                     {item.partBrandType ? ` · ${item.partBrandType}` : ''}
                   </p>
+                  {item.serviceItems && item.serviceItems.length > 0 && (
+                    <ServiceItemsBreakdown
+                      items={item.serviceItems}
+                      additionalCost={item.additionalCost}
+                      useManualTotal={item.useManualTotal}
+                      totalCost={item.cost}
+                    />
+                  )}
                   <div className="flex items-center justify-between pt-1">
                     <span className="font-mono tabular-nums font-bold text-slate-900 text-sm">
                       {formatRupiah(item.cost)}
