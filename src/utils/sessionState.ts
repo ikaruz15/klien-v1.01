@@ -19,10 +19,6 @@ export interface PersistedUiState {
   // Placement filters
   placementSubTab: 'list' | 'history';
   placementGroupFilter: string;
-  placementLocationFilter: string;
-  placementPlannedFilter: string;
-  placementCategoryFilter: string;
-  placementHolderFilter: string;
   placementOnlyUnverified: boolean;
   placementSearch: string;
   // Spare Keys
@@ -59,10 +55,6 @@ const DEFAULT_UI_STATE: PersistedUiState = {
   controlCardMode: 'general',
   placementSubTab: 'list',
   placementGroupFilter: 'all',
-  placementLocationFilter: 'all',
-  placementPlannedFilter: 'all',
-  placementCategoryFilter: 'all',
-  placementHolderFilter: 'all',
   placementOnlyUnverified: false,
   placementSearch: '',
   spareKeyTab: 'overview',

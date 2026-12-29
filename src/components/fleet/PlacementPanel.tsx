@@ -24,13 +24,11 @@ import type {
   PlacementMutationStatus,
   PlacementStatus,
   Vehicle,
-  VehicleType,
 } from '../../types/hrga';
 import { hrgaService } from '../../services/hrgaService';
 import { formatDateId, formatDateTimeId, getTodayIsoDate } from '../../utils/format';
 import { isAdminOrDev } from '../../utils/permissions';
 import {
-  buildPlannedLocationOptions,
   classifyPlacementGroup,
   doesVehicleNeedLocationVerification,
   getVehiclePlacementStatus,
@@ -51,15 +49,6 @@ interface PlacementPanelProps {
   onOpenControlCard: (vehicleId: string, mode: 'general' | 'service') => void;
   onEditVehicle?: (vehicle: Vehicle) => void;
 }
-
-const VEHICLE_TYPES: VehicleType[] = [
-  'MPV',
-  'SUV',
-  'Pickup / Box',
-  'Minibus',
-  'Sedan',
-  'Motor Operasional',
-];
 
 const MANAGED_GROUPS: Array<Exclude<PlacementGroup, 'Belum Ditempatkan'>> = [
   'Dapur / Cabang',
@@ -116,10 +105,6 @@ export function PlacementPanel({ onOpenControlCard, onEditVehicle }: PlacementPa
   const persisted = useMemo(() => loadPersistedUiState(), []);
   const [subTab, setSubTab] = useState<'list' | 'history'>(persisted.placementSubTab);
   const [groupFilter, setGroupFilter] = useState<string>(persisted.placementGroupFilter);
-  const [locationFilter, setLocationFilter] = useState<string>(persisted.placementLocationFilter);
-  const [plannedFilter, setPlannedFilter] = useState<string>(persisted.placementPlannedFilter);
-  const [categoryFilter, setCategoryFilter] = useState<string>(persisted.placementCategoryFilter);
-  const [holderFilter, setHolderFilter] = useState<string>(persisted.placementHolderFilter);
   const [onlyUnverified, setOnlyUnverified] = useState<boolean>(persisted.placementOnlyUnverified);
   const [searchQuery, setSearchQuery] = useState<string>(persisted.placementSearch);
   const [includeInactive, setIncludeInactive] = useState(false);
@@ -129,23 +114,10 @@ export function PlacementPanel({ onOpenControlCard, onEditVehicle }: PlacementPa
     savePersistedUiState({
       placementSubTab: subTab,
       placementGroupFilter: groupFilter,
-      placementLocationFilter: locationFilter,
-      placementPlannedFilter: plannedFilter,
-      placementCategoryFilter: categoryFilter,
-      placementHolderFilter: holderFilter,
       placementOnlyUnverified: onlyUnverified,
       placementSearch: searchQuery,
     });
-  }, [
-    subTab,
-    groupFilter,
-    locationFilter,
-    plannedFilter,
-    categoryFilter,
-    holderFilter,
-    onlyUnverified,
-    searchQuery,
-  ]);
+  }, [subTab, groupFilter, onlyUnverified, searchQuery]);
 
   // Modal states
   const [mutationModalOpen, setMutationModalOpen] = useState(false);
@@ -276,62 +248,11 @@ export function PlacementPanel({ onOpenControlCard, onEditVehicle }: PlacementPa
     });
   }, [activePlacementLocations, enrichedVehicles]);
 
-  const uniqueAssetHolders = useMemo(() => {
-    const set = new Set<string>();
-    for (const v of baseVehicles) {
-      if (v.assetHolder?.trim()) set.add(v.assetHolder.trim());
-    }
-    return Array.from(set).sort((a, b) => a.localeCompare(b));
-  }, [baseVehicles]);
-
-  const plannedFilterOptions = useMemo(() => {
-    const names = buildPlannedLocationOptions(activePlacementLocations, db.locations ?? []);
-    const seen = new Set(names.map((n) => n.toLowerCase()));
-    const extra: string[] = [];
-    for (const v of baseVehicles) {
-      const val = v.plannedLocation?.trim();
-      if (val && !seen.has(val.toLowerCase())) {
-        seen.add(val.toLowerCase());
-        extra.push(val);
-      }
-    }
-    return [...names, ...extra].sort((a, b) => a.localeCompare(b));
-  }, [activePlacementLocations, db.locations, baseVehicles]);
-
   const filteredItems = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    const locNorm = locationFilter === 'all' ? '' : normalizeLocationToken(locationFilter);
-    const plannedNorm =
-      plannedFilter === 'all' || plannedFilter === '__EMPTY__'
-        ? ''
-        : normalizeLocationToken(plannedFilter);
     return enrichedVehicles
       .filter((item) => {
         if (groupFilter !== 'all' && item.group !== groupFilter) return false;
-        if (locNorm && normalizeLocationToken(item.displayLoc) !== locNorm) return false;
-        if (plannedFilter === '__EMPTY__') {
-          if (item.vehicle.plannedLocation?.trim()) return false;
-        } else if (plannedNorm) {
-          if (normalizeLocationToken(item.vehicle.plannedLocation ?? '') !== plannedNorm) {
-            return false;
-          }
-        }
-        if (categoryFilter === 'R4' && item.wheelClass !== 'R4') return false;
-        if (categoryFilter === 'R2' && item.wheelClass !== 'R2') return false;
-        if (
-          categoryFilter !== 'all' &&
-          categoryFilter !== 'R4' &&
-          categoryFilter !== 'R2' &&
-          item.vehicle.type !== categoryFilter
-        ) {
-          return false;
-        }
-        if (
-          holderFilter !== 'all' &&
-          (item.vehicle.assetHolder?.trim() || '') !== holderFilter
-        ) {
-          return false;
-        }
         if (onlyUnverified && !item.needsVerify) return false;
         if (q) {
           const v = item.vehicle;
@@ -344,33 +265,18 @@ export function PlacementPanel({ onOpenControlCard, onEditVehicle }: PlacementPa
         if (a.needsVerify !== b.needsVerify) return a.needsVerify ? -1 : 1;
         return a.vehicle.unitCode.localeCompare(b.vehicle.unitCode);
       });
-  }, [
-    enrichedVehicles,
-    groupFilter,
-    locationFilter,
-    plannedFilter,
-    categoryFilter,
-    holderFilter,
-    onlyUnverified,
-    searchQuery,
-  ]);
+  }, [enrichedVehicles, groupFilter, onlyUnverified, searchQuery]);
 
   const hasActiveFilters =
     groupFilter !== 'all' ||
-    locationFilter !== 'all' ||
-    plannedFilter !== 'all' ||
-    categoryFilter !== 'all' ||
-    holderFilter !== 'all' ||
     onlyUnverified ||
+    includeInactive ||
     Boolean(searchQuery.trim());
 
   function resetFilters() {
     setGroupFilter('all');
-    setLocationFilter('all');
-    setPlannedFilter('all');
-    setCategoryFilter('all');
-    setHolderFilter('all');
     setOnlyUnverified(false);
+    setIncludeInactive(false);
     setSearchQuery('');
   }
 
@@ -547,16 +453,10 @@ export function PlacementPanel({ onOpenControlCard, onEditVehicle }: PlacementPa
         </div>
         {hasActiveFilters && (
           <p className="text-[11px] text-slate-600 mt-1">
-            Filter aktif: Grup={groupFilter === 'all' ? 'Semua' : groupFilter} · Lokasi=
-            {locationFilter === 'all' ? 'Semua' : locationFilter} · Alokasi=
-            {plannedFilter === 'all'
-              ? 'Semua'
-              : plannedFilter === '__EMPTY__'
-                ? 'Cadangan Bebas'
-                : plannedFilter}{' '}
-            · Kategori={categoryFilter === 'all' ? 'Semua' : categoryFilter} · Pemegang=
-            {holderFilter === 'all' ? 'Semua' : holderFilter}
+            Filter aktif: Grup={groupFilter === 'all' ? 'Semua' : groupFilter}
+            {searchQuery.trim() ? ` · Pencarian="${searchQuery.trim()}"` : ''}
             {onlyUnverified ? ' · Hanya Perlu Verifikasi' : ''}
+            {includeInactive ? ' · Termasuk Nonaktif/Arsip' : ''}
           </p>
         )}
       </div>
@@ -651,21 +551,16 @@ export function PlacementPanel({ onOpenControlCard, onEditVehicle }: PlacementPa
           <div className="grid grid-cols-2 md:grid-cols-5 gap-3 print-hidden">
             <button
               type="button"
-              onClick={() => {
-                setGroupFilter('all');
-                setLocationFilter('all');
-              }}
+              onClick={() => setGroupFilter('all')}
               className={`text-left p-3.5 rounded-md border transition-colors cursor-pointer ${
-                groupFilter === 'all' && locationFilter === 'all'
+                groupFilter === 'all'
                   ? 'bg-slate-900 border-slate-900 text-white'
                   : 'bg-white border-slate-200 text-slate-900 hover:bg-slate-50'
               }`}
             >
               <p
                 className={`text-[11px] font-medium ${
-                  groupFilter === 'all' && locationFilter === 'all'
-                    ? 'text-slate-300'
-                    : 'text-slate-500'
+                  groupFilter === 'all' ? 'text-slate-300' : 'text-slate-500'
                 }`}
               >
                 Semua Unit
@@ -682,10 +577,7 @@ export function PlacementPanel({ onOpenControlCard, onEditVehicle }: PlacementPa
                 <button
                   key={grp}
                   type="button"
-                  onClick={() => {
-                    setGroupFilter(active ? 'all' : grp);
-                    setLocationFilter('all');
-                  }}
+                  onClick={() => setGroupFilter(active ? 'all' : grp)}
                   className={`text-left p-3.5 rounded-md border transition-colors cursor-pointer ${
                     active
                       ? isEmptyGroup
@@ -715,7 +607,7 @@ export function PlacementPanel({ onOpenControlCard, onEditVehicle }: PlacementPa
             })}
           </div>
 
-          {/* Clickable Rekap per Lokasi */}
+          {/* Rekap per Lokasi */}
           <div className="bg-white border border-slate-200 rounded-md p-4 print-hidden">
             <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
               <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-600 flex items-center gap-1.5">
@@ -723,184 +615,35 @@ export function PlacementPanel({ onOpenControlCard, onEditVehicle }: PlacementPa
                 Rekap Jumlah Unit per Lokasi
               </h3>
               <span className="text-[11px] text-slate-500">
-                Klik lokasi untuk memfilter daftar unit
+                {locationRecap.length} lokasi aktif
               </span>
             </div>
             <div className="flex flex-wrap gap-2">
-              {locationRecap.map((loc) => {
-                const isSelected =
-                  locationFilter !== 'all' &&
-                  normalizeLocationToken(locationFilter) === normalizeLocationToken(loc.label);
-                return (
-                  <button
-                    key={loc.label}
-                    type="button"
-                    onClick={() =>
-                      setLocationFilter(isSelected ? 'all' : loc.label)
-                    }
-                    className={`inline-flex items-center gap-2 px-2.5 py-1.5 rounded-md border text-xs cursor-pointer transition-colors ${
-                      isSelected
-                        ? 'bg-blue-800 border-blue-800 text-white'
-                        : loc.needsVerify
-                          ? 'bg-amber-50 border-amber-300 text-amber-950 hover:bg-amber-100/70'
-                          : 'bg-slate-50 border-slate-200 text-slate-800 hover:bg-slate-100'
-                    }`}
-                  >
-                    <span className="font-medium truncate max-w-[200px]">{loc.label}</span>
-                    <span
-                      className={`font-mono tabular-nums text-[11px] font-bold px-1.5 py-0.5 rounded ${
-                        isSelected
-                          ? 'bg-white/20 text-white'
-                          : loc.needsVerify
-                            ? 'bg-amber-200/80 text-amber-950'
-                            : 'bg-white border border-slate-200 text-slate-700'
-                      }`}
-                    >
-                      {loc.count}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Quick Filters Bar */}
-          <div className="bg-white border border-slate-200 rounded-md p-3.5 print-hidden">
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2.5 items-center">
-              <div className="relative lg:col-span-3">
-                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Cari ID, nopol, merk, pemegang..."
-                  className="w-full h-9 pl-9 pr-3 rounded-md border border-slate-300 bg-white text-xs text-slate-900 placeholder:text-slate-400"
-                />
-              </div>
-
-              <SearchableSelect
-                size="sm"
-                className="lg:col-span-2"
-                ariaLabel="Filter lokasi"
-                value={locationFilter}
-                onChange={setLocationFilter}
-                placeholder="Semua Lokasi"
-                searchPlaceholder="Cari lokasi..."
-                clearable
-                clearValue="all"
-                clearLabel="Reset filter lokasi"
-                options={[
-                  { value: 'all', label: 'Semua Lokasi' },
-                  ...locationRecap.map((loc) => ({
-                    value: loc.label,
-                    label: loc.label,
-                    subtitle: `${loc.count} unit`,
-                  })),
-                ]}
-              />
-
-              <select
-                value={categoryFilter}
-                onChange={(e) => setCategoryFilter(e.target.value)}
-                aria-label="Filter kategori"
-                className="h-9 px-2.5 rounded-md border border-slate-300 bg-white text-xs text-slate-800 lg:col-span-2"
-              >
-                <option value="all">Semua Kategori</option>
-                <option value="R4">Roda 4 (R4)</option>
-                <option value="R2">Roda 2 (R2 / Motor)</option>
-                <optgroup label="Jenis Kendaraan">
-                  {VEHICLE_TYPES.map((vt) => (
-                    <option key={vt} value={vt}>
-                      {vt}
-                    </option>
-                  ))}
-                </optgroup>
-              </select>
-
-              <SearchableSelect
-                size="sm"
-                className="lg:col-span-2"
-                ariaLabel="Filter pemegang asset"
-                value={holderFilter}
-                onChange={setHolderFilter}
-                placeholder="Semua Pemegang Asset"
-                searchPlaceholder="Cari nama pemegang..."
-                clearable
-                clearValue="all"
-                clearLabel="Reset filter pemegang asset"
-                options={[
-                  { value: 'all', label: 'Semua Pemegang Asset' },
-                  ...uniqueAssetHolders.map((holder) => ({
-                    value: holder,
-                    label: holder,
-                  })),
-                ]}
-              />
-
-              <SearchableSelect
-                size="sm"
-                className="lg:col-span-2"
-                ariaLabel="Filter alokasi atau rencana penempatan"
-                value={plannedFilter}
-                onChange={setPlannedFilter}
-                placeholder="Semua Alokasi / Rencana"
-                searchPlaceholder="Cari rencana cabang..."
-                clearable
-                clearValue="all"
-                clearLabel="Reset filter alokasi"
-                options={[
-                  { value: 'all', label: 'Semua Alokasi / Rencana' },
-                  { value: '__EMPTY__', label: 'Cadangan Bebas (Tanpa Alokasi)' },
-                  ...plannedFilterOptions.map((name) => ({
-                    value: name,
-                    label: name,
-                  })),
-                ]}
-              />
-
-              <div className="lg:col-span-3 flex flex-wrap items-center gap-2 justify-between sm:justify-end">
-                <button
-                  type="button"
-                  onClick={() => setOnlyUnverified((prev) => !prev)}
-                  className={`h-9 px-2.5 rounded-md border text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
-                    onlyUnverified
-                      ? 'bg-amber-100 border-amber-400 text-amber-950'
-                      : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+              {locationRecap.map((loc) => (
+                <span
+                  key={loc.label}
+                  className={`inline-flex items-center gap-2 px-2.5 py-1.5 rounded-md border text-xs ${
+                    loc.needsVerify
+                      ? 'bg-amber-50 border-amber-300 text-amber-950'
+                      : 'bg-slate-50 border-slate-200 text-slate-800'
                   }`}
                 >
-                  <AlertTriangle className="w-3.5 h-3.5 text-amber-600" />
-                  Perlu Verifikasi ({unverifiedCount})
-                </button>
-                {hasActiveFilters && (
-                  <button
-                    type="button"
-                    onClick={resetFilters}
-                    className="h-9 px-2.5 rounded-md border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs text-slate-600 inline-flex items-center gap-1 cursor-pointer"
-                    title="Reset filter"
+                  <span className="font-medium truncate max-w-[200px]">{loc.label}</span>
+                  <span
+                    className={`font-mono tabular-nums text-[11px] font-bold px-1.5 py-0.5 rounded ${
+                      loc.needsVerify
+                        ? 'bg-amber-200/80 text-amber-950'
+                        : 'bg-white border border-slate-200 text-slate-700'
+                    }`}
                   >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                    Reset
-                  </button>
-                )}
-              </div>
-            </div>
-
-            <div className="mt-2.5 flex items-center justify-between text-[11px] text-slate-500">
-              <span>
-                Menampilkan <strong className="text-slate-800">{filteredItems.length}</strong> dari{' '}
-                {baseVehicles.length} unit
-              </span>
-              <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={includeInactive}
-                  onChange={(e) => setIncludeInactive(e.target.checked)}
-                  className="rounded border-slate-300"
-                />
-                Sertakan unit Nonaktif / Arsip
-              </label>
+                    {loc.count}
+                  </span>
+                </span>
+              ))}
             </div>
           </div>
+
+          <div className="pb-40 sm:pb-32 lg:pb-0 space-y-4">
 
           {/* Desktop Table */}
           <div className="hidden md:block placement-print-table bg-white border border-slate-200 rounded-md overflow-hidden">
@@ -1175,6 +918,77 @@ export function PlacementPanel({ onOpenControlCard, onEditVehicle }: PlacementPa
                 );
               })
             )}
+          </div>
+
+          {/* Mobile-friendly Bottom Search & Control Toolbar */}
+          <div className="fixed bottom-14 left-0 right-0 z-20 bg-white/95 backdrop-blur-md border-t border-slate-200 shadow-[0_-6px_18px_rgba(15,23,42,0.08)] px-3 pt-2 pb-2.5 lg:static lg:bg-white lg:backdrop-blur-none lg:border lg:rounded-md lg:shadow-none lg:p-3.5 print-hidden">
+            <div className="max-w-7xl mx-auto flex flex-col gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px] text-slate-600">
+                <span>
+                  Menampilkan <strong className="text-slate-900">{filteredItems.length}</strong> dari{' '}
+                  {baseVehicles.length} unit
+                </span>
+                <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={includeInactive}
+                    onChange={(e) => setIncludeInactive(e.target.checked)}
+                    className="rounded border-slate-300 accent-blue-800"
+                  />
+                  <span>Sertakan unit Nonaktif / Arsip</span>
+                </label>
+              </div>
+
+              <div className="flex flex-wrap lg:flex-nowrap items-center gap-2">
+                <div className="relative flex-1 min-w-[180px]">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Cari ID, nopol, merk, pemegang..."
+                    className="w-full h-10 lg:h-9 pl-9 pr-8 rounded-md border border-slate-300 bg-white text-sm lg:text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-800/20 focus:border-blue-800"
+                  />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setSearchQuery('')}
+                      aria-label="Hapus teks pencarian"
+                      className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setOnlyUnverified((prev) => !prev)}
+                    className={`h-10 lg:h-9 px-2.5 rounded-md border text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors ${
+                      onlyUnverified
+                        ? 'bg-amber-100 border-amber-400 text-amber-950'
+                        : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                    Perlu Verifikasi ({unverifiedCount})
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={resetFilters}
+                    disabled={!hasActiveFilters}
+                    className="h-10 lg:h-9 px-2.5 rounded-md border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 inline-flex items-center gap-1 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap transition-colors"
+                    title="Reset pencarian, Perlu Verifikasi, dan Arsip"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                    Reset
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
           </div>
         </>
       )}
