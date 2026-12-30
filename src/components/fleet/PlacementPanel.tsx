@@ -568,15 +568,15 @@ export function PlacementPanel({ onOpenControlCard, onEditVehicle }: PlacementPa
 
       {subTab === 'list' && (
         <>
-          {/* Clickable Group Summary Cards */}
-          <div className="grid grid-cols-2 md:grid-cols-5 gap-3 print-hidden">
+          {/* Clickable Group Summary Cards (compact horizontal strip on mobile, unchanged 5-col grid on md+) */}
+          <div className="flex overflow-x-auto gap-1.5 pb-1 snap-x snap-mandatory scroll-px-1 md:grid md:grid-cols-5 md:gap-3 md:pb-0 md:overflow-visible print-hidden">
             <button
               type="button"
               onClick={() => {
                 setGroupFilter('all');
                 setSelectedLocation(null);
               }}
-              className={`text-left p-3.5 rounded-md border transition-colors cursor-pointer ${
+              className={`shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border transition-colors cursor-pointer whitespace-nowrap snap-start md:block md:shrink md:text-left md:p-3.5 md:whitespace-normal ${
                 groupFilter === 'all' && !selectedLocation
                   ? 'bg-slate-900 border-slate-900 text-white'
                   : 'bg-white border-slate-200 text-slate-900 hover:bg-slate-50'
@@ -589,7 +589,7 @@ export function PlacementPanel({ onOpenControlCard, onEditVehicle }: PlacementPa
               >
                 Semua Unit
               </p>
-              <p className="text-2xl font-bold font-mono tabular-nums mt-1">
+              <p className="text-xs font-bold font-mono tabular-nums md:text-2xl md:mt-1">
                 {baseVehicles.length}
               </p>
             </button>
@@ -597,38 +597,46 @@ export function PlacementPanel({ onOpenControlCard, onEditVehicle }: PlacementPa
             {PLACEMENT_GROUPS.map((grp) => {
               const active = groupFilter === grp;
               const isEmptyGroup = grp === 'Belum Ditempatkan';
+              const count = groupCounts[grp];
               return (
                 <button
                   key={grp}
                   type="button"
                   onClick={() => setGroupFilter(active ? 'all' : grp)}
-                  className={`text-left p-3.5 rounded-md border transition-colors cursor-pointer ${
+                  className={`shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border transition-colors cursor-pointer whitespace-nowrap snap-start md:block md:shrink md:text-left md:p-3.5 md:whitespace-normal ${
                     active
                       ? isEmptyGroup
                         ? 'bg-amber-700 border-amber-700 text-white'
                         : 'bg-blue-800 border-blue-800 text-white'
-                      : isEmptyGroup && groupCounts[grp] > 0
+                      : isEmptyGroup && count > 0
                         ? 'bg-amber-50/70 border-amber-300 text-amber-950 hover:bg-amber-50'
                         : 'bg-white border-slate-200 text-slate-900 hover:bg-slate-50'
                   }`}
                 >
                   <p
-                    className={`text-[11px] font-medium truncate ${
+                    className={`text-[11px] font-medium md:truncate ${
                       active
                         ? 'text-white/85'
-                        : isEmptyGroup && groupCounts[grp] > 0
+                        : isEmptyGroup && count > 0
                           ? 'text-amber-800'
-                          : 'text-slate-500'
+                          : count === 0
+                            ? 'text-slate-400 md:text-slate-500'
+                            : 'text-slate-500'
                     }`}
                   >
                     {isEmptyGroup ? 'Belum Ditempatkan / Kosong' : grp}
                   </p>
-                  <p className="text-2xl font-bold font-mono tabular-nums mt-1">
-                    {groupCounts[grp]}
+                  <p
+                    className={`text-xs font-bold font-mono tabular-nums md:text-2xl md:mt-1 ${
+                      !active && count === 0 ? 'text-slate-400 md:text-slate-900' : ''
+                    }`}
+                  >
+                    {count}
                   </p>
                 </button>
               );
             })}
+            <div className="shrink-0 w-1 md:hidden" aria-hidden="true" />
           </div>
 
           {/* Rekap per Lokasi — Compact Flat Grid */}
