@@ -105,6 +105,8 @@ export function PlacementPanel({ onOpenControlCard, onEditVehicle }: PlacementPa
   const persisted = useMemo(() => loadPersistedUiState(), []);
   const [subTab, setSubTab] = useState<'list' | 'history'>(persisted.placementSubTab);
   const [groupFilter, setGroupFilter] = useState<string>(persisted.placementGroupFilter);
+  const [selectedLocation, setSelectedLocation] = useState<string | null>(null);
+  const [hideZeroLocations, setHideZeroLocations] = useState<boolean>(true);
   const [onlyUnverified, setOnlyUnverified] = useState<boolean>(persisted.placementOnlyUnverified);
   const [searchQuery, setSearchQuery] = useState<string>(persisted.placementSearch);
   const [includeInactive, setIncludeInactive] = useState(false);
@@ -248,11 +250,27 @@ export function PlacementPanel({ onOpenControlCard, onEditVehicle }: PlacementPa
     });
   }, [activePlacementLocations, enrichedVehicles]);
 
+  const zeroUnitLocationCount = useMemo(
+    () => locationRecap.filter((loc) => loc.count === 0).length,
+    [locationRecap]
+  );
+
+  const visibleLocationRecap = useMemo(() => {
+    const selectedNorm = selectedLocation ? normalizeLocationToken(selectedLocation) : '';
+    return locationRecap.filter((loc) => {
+      if (!hideZeroLocations) return true;
+      if (loc.count > 0) return true;
+      return Boolean(selectedNorm && normalizeLocationToken(loc.label) === selectedNorm);
+    });
+  }, [locationRecap, hideZeroLocations, selectedLocation]);
+
   const filteredItems = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
+    const selectedNorm = selectedLocation ? normalizeLocationToken(selectedLocation) : '';
     return enrichedVehicles
       .filter((item) => {
         if (groupFilter !== 'all' && item.group !== groupFilter) return false;
+        if (selectedNorm && normalizeLocationToken(item.displayLoc) !== selectedNorm) return false;
         if (onlyUnverified && !item.needsVerify) return false;
         if (q) {
           const v = item.vehicle;
@@ -265,16 +283,18 @@ export function PlacementPanel({ onOpenControlCard, onEditVehicle }: PlacementPa
         if (a.needsVerify !== b.needsVerify) return a.needsVerify ? -1 : 1;
         return a.vehicle.unitCode.localeCompare(b.vehicle.unitCode);
       });
-  }, [enrichedVehicles, groupFilter, onlyUnverified, searchQuery]);
+  }, [enrichedVehicles, groupFilter, selectedLocation, onlyUnverified, searchQuery]);
 
   const hasActiveFilters =
     groupFilter !== 'all' ||
+    selectedLocation !== null ||
     onlyUnverified ||
     includeInactive ||
     Boolean(searchQuery.trim());
 
   function resetFilters() {
     setGroupFilter('all');
+    setSelectedLocation(null);
     setOnlyUnverified(false);
     setIncludeInactive(false);
     setSearchQuery('');
@@ -454,6 +474,7 @@ export function PlacementPanel({ onOpenControlCard, onEditVehicle }: PlacementPa
         {hasActiveFilters && (
           <p className="text-[11px] text-slate-600 mt-1">
             Filter aktif: Grup={groupFilter === 'all' ? 'Semua' : groupFilter}
+            {selectedLocation ? ` · Lokasi=${selectedLocation}` : ''}
             {searchQuery.trim() ? ` · Pencarian="${searchQuery.trim()}"` : ''}
             {onlyUnverified ? ' · Hanya Perlu Verifikasi' : ''}
             {includeInactive ? ' · Termasuk Nonaktif/Arsip' : ''}
@@ -551,16 +572,19 @@ export function PlacementPanel({ onOpenControlCard, onEditVehicle }: PlacementPa
           <div className="grid grid-cols-2 md:grid-cols-5 gap-3 print-hidden">
             <button
               type="button"
-              onClick={() => setGroupFilter('all')}
+              onClick={() => {
+                setGroupFilter('all');
+                setSelectedLocation(null);
+              }}
               className={`text-left p-3.5 rounded-md border transition-colors cursor-pointer ${
-                groupFilter === 'all'
+                groupFilter === 'all' && !selectedLocation
                   ? 'bg-slate-900 border-slate-900 text-white'
                   : 'bg-white border-slate-200 text-slate-900 hover:bg-slate-50'
               }`}
             >
               <p
                 className={`text-[11px] font-medium ${
-                  groupFilter === 'all' ? 'text-slate-300' : 'text-slate-500'
+                  groupFilter === 'all' && !selectedLocation ? 'text-slate-300' : 'text-slate-500'
                 }`}
               >
                 Semua Unit
@@ -607,43 +631,139 @@ export function PlacementPanel({ onOpenControlCard, onEditVehicle }: PlacementPa
             })}
           </div>
 
-          {/* Rekap per Lokasi */}
-          <div className="bg-white border border-slate-200 rounded-md p-4 print-hidden">
-            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-              <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-600 flex items-center gap-1.5">
-                <MapPin className="w-3.5 h-3.5" />
-                Rekap Jumlah Unit per Lokasi
-              </h3>
-              <span className="text-[11px] text-slate-500">
-                {locationRecap.length} lokasi aktif
-              </span>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              {locationRecap.map((loc) => (
-                <span
-                  key={loc.label}
-                  className={`inline-flex items-center gap-2 px-2.5 py-1.5 rounded-md border text-xs ${
-                    loc.needsVerify
-                      ? 'bg-amber-50 border-amber-300 text-amber-950'
-                      : 'bg-slate-50 border-slate-200 text-slate-800'
-                  }`}
-                >
-                  <span className="font-medium truncate max-w-[200px]">{loc.label}</span>
-                  <span
-                    className={`font-mono tabular-nums text-[11px] font-bold px-1.5 py-0.5 rounded ${
-                      loc.needsVerify
-                        ? 'bg-amber-200/80 text-amber-950'
-                        : 'bg-white border border-slate-200 text-slate-700'
-                    }`}
-                  >
-                    {loc.count}
-                  </span>
+          {/* Rekap per Lokasi — Compact Flat Grid */}
+          <div className="bg-white border border-slate-200 rounded-md overflow-hidden print-hidden">
+            <div className="px-3.5 py-2.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
+                <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-700 inline-flex items-center gap-1.5">
+                  <MapPin className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                  Rekap Jumlah Unit per Lokasi
+                </h3>
+                <span className="text-[11px] text-slate-400" aria-hidden="true">
+                  ·
                 </span>
-              ))}
+                <span className="text-[11px] text-slate-500">
+                  {locationRecap.length} lokasi aktif
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3">
+                {selectedLocation && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedLocation(null)}
+                    className="text-[11px] font-medium text-blue-800 hover:underline inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    Reset filter lokasi
+                  </button>
+                )}
+                {zeroUnitLocationCount > 0 && (
+                  <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={hideZeroLocations}
+                      onChange={(e) => setHideZeroLocations(e.target.checked)}
+                      className="w-3.5 h-3.5 rounded border-slate-300 accent-slate-800"
+                    />
+                    <span>Sembunyikan lokasi 0 unit</span>
+                  </label>
+                )}
+              </div>
             </div>
+
+            {visibleLocationRecap.length === 0 ? (
+              <div className="px-3.5 py-4 text-xs text-slate-500">
+                Belum ada lokasi yang berisi unit.
+              </div>
+            ) : (
+              <div className="p-2.5 max-h-56 overflow-y-auto">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-1.5">
+                  {visibleLocationRecap.map((loc) => {
+                    const isSelected = Boolean(
+                      selectedLocation &&
+                        normalizeLocationToken(selectedLocation) ===
+                          normalizeLocationToken(loc.label)
+                    );
+                    const isZero = loc.count === 0;
+                    return (
+                      <button
+                        key={loc.label}
+                        type="button"
+                        onClick={() => setSelectedLocation(isSelected ? null : loc.label)}
+                        aria-pressed={isSelected}
+                        title={
+                          loc.needsVerify
+                            ? `${loc.label} — ${loc.count} unit (ada unit perlu verifikasi)`
+                            : `${loc.label} — ${loc.count} unit`
+                        }
+                        className={`w-full px-2.5 py-1.5 rounded border text-left flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+                          isSelected
+                            ? 'border-slate-900 bg-slate-900/[0.04] text-slate-900 ring-1 ring-inset ring-slate-900'
+                            : isZero
+                              ? 'border-slate-200/80 bg-slate-50/50 text-slate-400 hover:bg-slate-50 hover:text-slate-600'
+                              : 'border-slate-200 bg-white text-slate-800 hover:bg-slate-50'
+                        }`}
+                      >
+                        <span className="flex items-center gap-1.5 min-w-0">
+                          {loc.needsVerify && !isZero && (
+                            <span
+                              className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0"
+                              aria-label="Ada unit perlu verifikasi"
+                            />
+                          )}
+                          <span
+                            className={`text-xs truncate ${
+                              isSelected
+                                ? 'font-semibold text-slate-900'
+                                : isZero
+                                  ? 'font-normal'
+                                  : 'font-medium'
+                            }`}
+                          >
+                            {loc.label}
+                          </span>
+                        </span>
+                        <span
+                          className={`font-mono tabular-nums text-[11px] px-1.5 py-0.5 rounded shrink-0 ${
+                            isSelected
+                              ? 'bg-slate-900 text-white font-semibold'
+                              : isZero
+                                ? 'bg-slate-100 text-slate-400 font-normal'
+                                : 'bg-slate-100 text-slate-700 font-semibold'
+                          }`}
+                        >
+                          {loc.count}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
 
-          <div className="pb-40 sm:pb-32 lg:pb-0 space-y-4">
+          <div className="pb-40 sm:pb-32 lg:pb-0 space-y-3">
+            {selectedLocation && (
+              <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-md border border-slate-200 bg-slate-50 text-xs text-slate-700 print-hidden">
+                <span className="inline-flex items-center gap-1.5 min-w-0">
+                  <MapPin className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                  <span className="truncate">
+                    Filter lokasi aktif:{' '}
+                    <strong className="text-slate-900">{selectedLocation}</strong>
+                    <span className="text-slate-500"> ({filteredItems.length} unit)</span>
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setSelectedLocation(null)}
+                  className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-800 hover:underline cursor-pointer shrink-0"
+                >
+                  <X className="w-3.5 h-3.5" />
+                  Reset filter lokasi
+                </button>
+              </div>
+            )}
 
           {/* Desktop Table */}
           <div className="hidden md:block placement-print-table bg-white border border-slate-200 rounded-md overflow-hidden">
