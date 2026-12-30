@@ -18,6 +18,7 @@ import {
 } from './excelExportService';
 import { isSupabaseConfigured } from '../utils/appConfig';
 import { formatServiceItemsForExcel } from '../utils/serviceItems';
+import { getLoanDisplayInfo } from '../utils/loanDisplay';
 import {
   daysUntil,
   downloadTextFile,
@@ -437,14 +438,20 @@ export const hrgaService = {
       'Pemegang Asset',
       'Grup Lokasi',
       'Lokasi Penempatan Saat Ini',
+      'Status Peminjaman Aktif',
+      'Tgl Keluar / Kembali Pinjam',
       'Tgl Mulai Menempati',
       'Status Penempatan',
       'Perlu Verifikasi',
       'Teks Mentah Import',
     ];
     const rows = vehicles.map((v) => {
-      const group = classifyPlacementGroup(v.assignedUnit, locations);
-      const needsVerify = doesVehicleNeedLocationVerification(v, locations);
+      const loanInfo = getLoanDisplayInfo(v, db.vehicleLoans);
+      const group = classifyPlacementGroup(loanInfo.permanentLocation, locations);
+      const needsVerify = doesVehicleNeedLocationVerification(
+        { ...v, assignedUnit: loanInfo.permanentLocation },
+        locations
+      );
       return [
         v.unitCode,
         v.plateNumber,
@@ -454,7 +461,9 @@ export const hrgaService = {
         v.bodyType ?? '-',
         v.assetHolder ?? '-',
         group,
-        v.assignedUnit || 'Belum Ditempatkan',
+        loanInfo.permanentLocation,
+        loanInfo.isLoaned ? loanInfo.loanBadgeLabel : '-',
+        loanInfo.isLoaned ? loanInfo.loanDateLabel ?? '-' : '-',
         v.placementStartDate || '-',
         getVehiclePlacementStatus(v),
         needsVerify ? 'Ya' : 'Tidak',

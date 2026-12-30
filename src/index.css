@@ -43,6 +43,14 @@
     background: #ffffff !important;
     color: #0f172a !important;
     font-size: 11px !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  img,
+  svg {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
   }
 
   body.printing-control-card .no-print-on-card {
@@ -65,6 +73,13 @@
     border-radius: 0 !important;
     box-shadow: none !important;
     overflow: visible !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  body.printing-control-card .control-card-print-sheet * {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
   }
 
   body.printing-control-card .control-card-print-body {

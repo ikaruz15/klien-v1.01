@@ -33,12 +33,13 @@ import {
 import { formatDateId, formatNumberId, getRelativeIsoDate } from '../../utils/format';
 import { isAdminOrDev, isDeveloper } from '../../utils/permissions';
 import { buildPlannedLocationOptions, isPoolOrKaroseriLocation } from '../../utils/placement';
+import { getLoanDisplayInfo } from '../../utils/loanDisplay';
 import { loadPersistedUiState, savePersistedUiState } from '../../utils/sessionState';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { CurrencyInput } from '../ui/CurrencyInput';
 import { ExportDatabaseButton } from '../ui/ExportDatabaseButton';
 import { SearchableSelect } from '../ui/SearchableSelect';
-import { AvailabilityBadge } from '../ui/UnitBadges';
+import { ActiveLoanBadge, AvailabilityBadge } from '../ui/UnitBadges';
 import { ImportDataPanel } from '../settings/ImportDataPanel';
 import { UserManagementPanel } from '../settings/UserManagementPanel';
 import { DeveloperConsolePanel } from '../settings/DeveloperConsolePanel';
@@ -1014,6 +1015,7 @@ export function SettingsPage() {
                       const counts = hrgaService.getVehicleHistoryCounts(db, v.id);
                       const hasHistory = counts.totalCount > 0;
                       const historyBreakdown = hrgaService.formatVehicleHistoryBreakdown(counts);
+                      const loanInfo = getLoanDisplayInfo(v, db.vehicleLoans);
 
                       return (
                         <div
@@ -1031,10 +1033,17 @@ export function SettingsPage() {
                                 <span className="font-mono">{v.plateNumber}</span> — {v.brandModel} ({v.year})
                               </p>
                               <AvailabilityBadge status={v.availabilityStatus} />
+                              {loanInfo.isLoaned && (
+                                <ActiveLoanBadge
+                                  label={loanInfo.loanBadgeLabel}
+                                  dateLabel={loanInfo.loanDateLabel}
+                                  compact
+                                />
+                              )}
                             </div>
                             <p className="text-xs text-slate-500">
                               {v.oldPlateNumber ? `Nopol Lama: ${v.oldPlateNumber} · ` : ''}
-                              {v.assignedUnit}
+                              {loanInfo.permanentLocation}
                               {v.ownerEntity ? ` · ${v.ownerEntity}` : ''}
                               {v.bpkbLocation ? ` · BPKB: ${v.bpkbLocation}` : ''} · STNK{' '}
                               {formatDateId(v.stnkDueDate)} ·{' '}
@@ -1048,7 +1057,7 @@ export function SettingsPage() {
                                 {v.plannedLocation && (
                                   <span
                                     className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border font-medium ${
-                                      isPoolOrKaroseriLocation(v.assignedUnit)
+                                      isPoolOrKaroseriLocation(loanInfo.permanentLocation)
                                         ? 'bg-amber-50 text-amber-900 border-amber-200'
                                         : 'bg-slate-50 text-slate-700 border-slate-200'
                                     }`}

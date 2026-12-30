@@ -28,10 +28,12 @@ import {
   doesVehicleNeedLocationVerification,
   getVehiclePlacementStatus,
 } from '../../utils/placement';
-import { AvailabilityBadge, SpareKeyBadge } from '../ui/UnitBadges';
+import { AvailabilityBadge, ActiveLoanBadge, SpareKeyBadge } from '../ui/UnitBadges';
+import { BrandLogo } from '../ui/BrandLogo';
 import { StatusBadge } from '../ui/StatusBadge';
-import { resolveAppName, resolveLogoUrl, resolveOrgName } from '../../utils/branding';
+import { resolveAppName, resolveOrgName } from '../../utils/branding';
 import { getFieldAuditPhotos } from '../../utils/fieldAuditPhotos';
+import { getLoanDisplayInfo } from '../../utils/loanDisplay';
 import { ServiceItemsBreakdown } from './ServiceItemsBreakdown';
 
 type GeneralTimelineFilter = 'all' | 'loan' | 'inspection' | 'fieldAudit' | 'key';
@@ -394,6 +396,7 @@ export function VehicleControlCardModal({
 
   const stnkDays = daysUntil(vehicle.stnkDueDate);
   const kirDays = vehicle.kirRequired && vehicle.kirExpiryDate ? daysUntil(vehicle.kirExpiryDate) : null;
+  const loanInfo = getLoanDisplayInfo(vehicle, db.vehicleLoans);
 
   function handlePrint() {
     document.body.classList.add('printing-control-card');
@@ -422,13 +425,11 @@ export function VehicleControlCardModal({
         <div className="px-5 py-4 border-b border-slate-200 flex flex-col gap-3 bg-white shrink-0">
           <div className="flex items-start justify-between gap-3">
             <div className="flex items-start gap-3 min-w-0">
-              {resolveLogoUrl(db.settings) && (
-                <img
-                  src={resolveLogoUrl(db.settings)}
-                  alt={`Logo ${resolveAppName(db.settings)}`}
-                  className="h-9 w-auto max-w-[110px] object-contain shrink-0 mt-0.5"
-                />
-              )}
+              <BrandLogo
+                settings={db.settings}
+                alt={`Logo ${resolveAppName(db.settings)}`}
+                className="h-9 w-9 sm:h-10 sm:w-10 object-contain rounded shrink-0 mt-0.5"
+              />
               <div className="min-w-0">
                 <p className="text-xs text-slate-500">
                   {mode === 'general'
@@ -558,9 +559,9 @@ export function VehicleControlCardModal({
                 </p>
               </div>
               <div>
-                <p className="text-xs text-slate-500">Lokasi / Dapur Terkini</p>
+                <p className="text-xs text-slate-500">Lokasi / Penempatan Saat Ini</p>
                 <p className="font-medium text-slate-900 mt-0.5">
-                  {vehicle.assignedUnit || 'Belum Ditempatkan'}
+                  {loanInfo.permanentLocation}
                 </p>
                 <div className="flex flex-wrap items-center gap-1.5 mt-1 text-[11px]">
                   <span className="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 font-medium">
@@ -572,6 +573,14 @@ export function VehicleControlCardModal({
                     </span>
                   )}
                 </div>
+                {loanInfo.isLoaned && (
+                  <div className="mt-1.5">
+                    <ActiveLoanBadge
+                      label={loanInfo.loanBadgeLabel}
+                      dateLabel={loanInfo.loanDateLabel}
+                    />
+                  </div>
+                )}
                 {doesVehicleNeedLocationVerification(vehicle, db.placementLocations ?? []) && (
                   <p className="text-[11px] font-medium text-amber-800 mt-1 inline-flex items-center gap-1">
                     <AlertTriangle className="w-3 h-3 shrink-0" />

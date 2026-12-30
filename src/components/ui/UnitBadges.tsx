@@ -59,3 +59,31 @@ export function SpareKeyBadge({ state }: { state: SpareKeyState }) {
       );
   }
 }
+
+export function ActiveLoanBadge({
+  label,
+  dateLabel,
+  compact = false,
+}: {
+  label: string;
+  dateLabel?: string;
+  compact?: boolean;
+}) {
+  return (
+    <span
+      className={`inline-flex items-center gap-1 rounded border border-blue-200 bg-blue-50 text-blue-900 font-medium max-w-full ${
+        compact ? 'px-1.5 py-0.5 text-[10px]' : 'px-2 py-0.5 text-[11px]'
+      }`}
+      title={dateLabel ? `${label} · ${dateLabel}` : label}
+    >
+      <KeyRound className={compact ? 'w-2.5 h-2.5 shrink-0 text-blue-700' : 'w-3 h-3 shrink-0 text-blue-700'} />
+      <span className="truncate">{label}</span>
+      {dateLabel && (
+        <span className="text-blue-700/90 font-normal whitespace-nowrap shrink-0">
+          · {dateLabel}
+        </span>
+      )}
+    </span>
+  );
+}
+

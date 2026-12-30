@@ -19,6 +19,7 @@ import {
 import { SearchableSelect } from '../ui/SearchableSelect';
 import { ImageUploadField } from '../ui/ImageUploadField';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
+import { getLoanDisplayInfo } from '../../utils/loanDisplay';
 
 export function VehicleLoansPanel() {
   const { db, role, addVehicleLoan, completeVehicleLoan, deleteVehicleLoan, notify } = useHrga();
@@ -75,13 +76,16 @@ export function VehicleLoansPanel() {
           const bAvail = b.availabilityStatus === 'Tersedia di Garasi' ? 0 : 1;
           return aAvail - bAvail;
         })
-        .map((v) => ({
-          value: v.id,
-          label: v.plateNumber,
-          subtitle: `${v.brandModel} · ${v.availabilityStatus}`,
-          keywords: `${v.assignedUnit} ${v.type}`,
-        })),
-    [activeVehicles]
+        .map((v) => {
+          const loanInfo = getLoanDisplayInfo(v, db.vehicleLoans);
+          return {
+            value: v.id,
+            label: v.plateNumber,
+            subtitle: `${v.brandModel} · ${loanInfo.permanentLocation} · ${v.availabilityStatus}`,
+            keywords: `${loanInfo.permanentLocation} ${v.type}`,
+          };
+        }),
+    [activeVehicles, db.vehicleLoans]
   );
 
   const filteredLoans = useMemo(() => {
@@ -371,12 +375,15 @@ export function VehicleLoansPanel() {
           clearLabel="Reset filter unit"
           options={[
             { value: 'all', label: 'Semua Unit' },
-            ...db.vehicles.map((v) => ({
-              value: v.id,
-              label: v.plateNumber,
-              subtitle: v.brandModel,
-              keywords: `${v.unitCode} ${v.assignedUnit}`,
-            })),
+            ...db.vehicles.map((v) => {
+              const loanInfo = getLoanDisplayInfo(v, db.vehicleLoans);
+              return {
+                value: v.id,
+                label: v.plateNumber,
+                subtitle: v.brandModel,
+                keywords: `${v.unitCode} ${loanInfo.permanentLocation}`,
+              };
+            }),
           ]}
         />
         <select
@@ -423,6 +430,14 @@ export function VehicleLoansPanel() {
                       <span className="font-normal text-slate-500">· {loan.department}</span>
                     </h4>
                     <p className="text-xs text-slate-600 mt-0.5">Keperluan: {loan.purpose}</p>
+                    {veh && (
+                      <p className="text-[11px] text-slate-500 mt-0.5">
+                        Lokasi penempatan asal:{' '}
+                        <span className="font-medium text-slate-700">
+                          {getLoanDisplayInfo(veh, db.vehicleLoans).permanentLocation}
+                        </span>
+                      </p>
+                    )}
                   </div>
 
                   <span

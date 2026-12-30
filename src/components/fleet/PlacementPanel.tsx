@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -8,6 +8,7 @@ import {
   FileText,
   Info,
   MapPin,
+  MoreHorizontal,
   Pencil,
   Plus,
   Printer,
@@ -42,8 +43,10 @@ import {
   UNASSIGNED_LOCATION_LABEL,
 } from '../../utils/placement';
 import { loadPersistedUiState, savePersistedUiState } from '../../utils/sessionState';
+import { getLoanDisplayInfo } from '../../utils/loanDisplay';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { SearchableSelect } from '../ui/SearchableSelect';
+import { ActiveLoanBadge } from '../ui/UnitBadges';
 
 interface PlacementPanelProps {
   onOpenControlCard: (vehicleId: string, mode: 'general' | 'service') => void;
@@ -110,6 +113,8 @@ export function PlacementPanel({ onOpenControlCard, onEditVehicle }: PlacementPa
   const [onlyUnverified, setOnlyUnverified] = useState<boolean>(persisted.placementOnlyUnverified);
   const [searchQuery, setSearchQuery] = useState<string>(persisted.placementSearch);
   const [includeInactive, setIncludeInactive] = useState(false);
+  const [actionsMenuOpen, setActionsMenuOpen] = useState(false);
+  const actionsMenuRef = useRef<HTMLDivElement | null>(null);
 
   // Sync filters across refresh
   useEffect(() => {
@@ -120,6 +125,25 @@ export function PlacementPanel({ onOpenControlCard, onEditVehicle }: PlacementPa
       placementSearch: searchQuery,
     });
   }, [subTab, groupFilter, onlyUnverified, searchQuery]);
+
+  // Close mobile overflow action menu on outside click or Escape
+  useEffect(() => {
+    if (!actionsMenuOpen) return;
+    function handleOutside(e: MouseEvent) {
+      if (actionsMenuRef.current && !actionsMenuRef.current.contains(e.target as Node)) {
+        setActionsMenuOpen(false);
+      }
+    }
+    function handleKey(e: KeyboardEvent) {
+      if (e.key === 'Escape') setActionsMenuOpen(false);
+    }
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleKey);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleKey);
+    };
+  }, [actionsMenuOpen]);
 
   // Modal states
   const [mutationModalOpen, setMutationModalOpen] = useState(false);
@@ -186,14 +210,18 @@ export function PlacementPanel({ onOpenControlCard, onEditVehicle }: PlacementPa
   const enrichedVehicles = useMemo(
     () =>
       baseVehicles.map((v) => {
-        const group = classifyPlacementGroup(v.assignedUnit, placementLocations);
+        const loanInfo = getLoanDisplayInfo(v, db.vehicleLoans);
+        const displayLoc = loanInfo.permanentLocation;
+        const group = classifyPlacementGroup(displayLoc, placementLocations);
         const status = getVehiclePlacementStatus(v);
-        const needsVerify = doesVehicleNeedLocationVerification(v, placementLocations);
+        const needsVerify = doesVehicleNeedLocationVerification(
+          { ...v, assignedUnit: displayLoc },
+          placementLocations
+        );
         const wheelClass = getVehicleWheelClass(v.type);
-        const displayLoc = v.assignedUnit?.trim() || UNASSIGNED_LOCATION_LABEL;
-        return { vehicle: v, group, status, needsVerify, wheelClass, displayLoc };
+        return { vehicle: v, group, status, needsVerify, wheelClass, displayLoc, loanInfo };
       }),
-    [baseVehicles, placementLocations]
+    [baseVehicles, placementLocations, db.vehicleLoans]
   );
 
   // Group summary counts
@@ -274,7 +302,7 @@ export function PlacementPanel({ onOpenControlCard, onEditVehicle }: PlacementPa
         if (onlyUnverified && !item.needsVerify) return false;
         if (q) {
           const v = item.vehicle;
-          const hay = `${v.unitCode} ${v.plateNumber} ${v.oldPlateNumber ?? ''} ${v.brandModel} ${v.type} ${v.bodyType ?? ''} ${v.assetHolder ?? ''} ${item.displayLoc} ${v.plannedLocation ?? ''} ${v.placementRemarks ?? ''} ${v.rawImportedLocation ?? ''} ${item.status}`.toLowerCase();
+          const hay = `${v.unitCode} ${v.plateNumber} ${v.oldPlateNumber ?? ''} ${v.brandModel} ${v.type} ${v.bodyType ?? ''} ${v.assetHolder ?? ''} ${item.displayLoc} ${item.loanInfo.isLoaned ? item.loanInfo.loanBadgeLabel : ''} ${v.plannedLocation ?? ''} ${v.placementRemarks ?? ''} ${v.rawImportedLocation ?? ''} ${item.status}`.toLowerCase();
           if (!hay.includes(q)) return false;
         }
         return true;
@@ -483,12 +511,13 @@ export function PlacementPanel({ onOpenControlCard, onEditVehicle }: PlacementPa
       </div>
 
       {/* Sub-navigation & Main Actions */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 print-hidden">
-        <div className="inline-flex p-1 bg-slate-200/70 rounded-md w-fit">
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-2 md:gap-3 print-hidden">
+        {/* Sub-tabs: single-line compact strip on mobile (< md), original inline control on md+ */}
+        <div className="flex w-full overflow-x-auto p-1 bg-slate-200/70 rounded-md md:inline-flex md:w-fit md:overflow-visible">
           <button
             type="button"
             onClick={() => setSubTab('list')}
-            className={`px-3 py-1.5 rounded text-xs font-medium cursor-pointer transition-colors ${
+            className={`flex-1 min-w-fit justify-center px-2.5 py-1.5 rounded text-xs font-medium cursor-pointer transition-colors whitespace-nowrap inline-flex items-center md:flex-none md:px-3 ${
               subTab === 'list'
                 ? 'bg-white text-slate-900 shadow-xs'
                 : 'text-slate-600 hover:text-slate-900'
@@ -499,7 +528,7 @@ export function PlacementPanel({ onOpenControlCard, onEditVehicle }: PlacementPa
           <button
             type="button"
             onClick={() => setSubTab('history')}
-            className={`px-3 py-1.5 rounded text-xs font-medium cursor-pointer transition-colors inline-flex items-center gap-1.5 ${
+            className={`flex-1 min-w-fit justify-center px-2.5 py-1.5 rounded text-xs font-medium cursor-pointer transition-colors whitespace-nowrap inline-flex items-center gap-1.5 md:flex-none md:px-3 ${
               subTab === 'history'
                 ? 'bg-white text-slate-900 shadow-xs'
                 : 'text-slate-600 hover:text-slate-900'
@@ -507,28 +536,92 @@ export function PlacementPanel({ onOpenControlCard, onEditVehicle }: PlacementPa
           >
             Riwayat Mutasi ({mutations.length})
             {pendingMutationsCount > 0 && (
-              <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded bg-amber-600 text-white text-[10px] font-bold tabular-nums">
+              <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded bg-amber-600 text-white text-[10px] font-bold tabular-nums shrink-0">
                 {pendingMutationsCount}
               </span>
             )}
           </button>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        {/* Actions: 1 compact row + overflow menu on mobile (< md), unchanged inline buttons on md+ */}
+        <div className="flex items-center gap-2 md:flex-wrap">
           <button
             type="button"
             onClick={() => openMutationModal([])}
-            className="h-9 px-3 rounded-md bg-blue-800 hover:bg-blue-900 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+            className="h-9 px-3 rounded-md bg-blue-800 hover:bg-blue-900 text-white text-xs font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap flex-1 md:flex-none"
           >
-            <ArrowRightLeft className="w-3.5 h-3.5" />
+            <ArrowRightLeft className="w-3.5 h-3.5 shrink-0" />
             {canManage ? 'Mutasi Penempatan' : 'Ajukan Mutasi'}
           </button>
+
           {canManage && (
             <>
+              {/* Mobile-only overflow dropdown */}
+              <div ref={actionsMenuRef} className="relative md:hidden shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setActionsMenuOpen((prev) => !prev)}
+                  aria-haspopup="menu"
+                  aria-expanded={actionsMenuOpen}
+                  className="h-9 px-3 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <MoreHorizontal className="w-4 h-4 shrink-0" />
+                  Lainnya
+                </button>
+
+                {actionsMenuOpen && (
+                  <div
+                    role="menu"
+                    className="absolute right-0 mt-1.5 w-44 rounded-md border border-slate-200 bg-white shadow-lg py-1 z-30"
+                  >
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setActionsMenuOpen(false);
+                        openLocationModal();
+                      }}
+                      className="w-full px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50 inline-flex items-center gap-2 cursor-pointer"
+                    >
+                      <Settings2 className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                      Kelola Lokasi
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setActionsMenuOpen(false);
+                        hrgaService.exportPlacementCsv(
+                          db,
+                          filteredItems.map((i) => i.vehicle)
+                        );
+                      }}
+                      className="w-full px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50 inline-flex items-center gap-2 cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                      Export CSV
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setActionsMenuOpen(false);
+                        handleExportPdf();
+                      }}
+                      className="w-full px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50 inline-flex items-center gap-2 cursor-pointer"
+                    >
+                      <Printer className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                      Cetak / PDF
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* Desktop buttons (unchanged on md+) */}
               <button
                 type="button"
                 onClick={() => openLocationModal()}
-                className="h-9 px-3 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 inline-flex items-center gap-1.5 cursor-pointer"
+                className="hidden md:inline-flex h-9 px-3 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 items-center gap-1.5 cursor-pointer"
               >
                 <Settings2 className="w-3.5 h-3.5" />
                 Kelola Lokasi
@@ -541,7 +634,7 @@ export function PlacementPanel({ onOpenControlCard, onEditVehicle }: PlacementPa
                     filteredItems.map((i) => i.vehicle)
                   )
                 }
-                className="h-9 px-3 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 inline-flex items-center gap-1.5 cursor-pointer"
+                className="hidden md:inline-flex h-9 px-3 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 items-center gap-1.5 cursor-pointer"
               >
                 <Download className="w-3.5 h-3.5" />
                 Export CSV
@@ -549,7 +642,7 @@ export function PlacementPanel({ onOpenControlCard, onEditVehicle }: PlacementPa
               <button
                 type="button"
                 onClick={handleExportPdf}
-                className="h-9 px-3 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 inline-flex items-center gap-1.5 cursor-pointer"
+                className="hidden md:inline-flex h-9 px-3 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 items-center gap-1.5 cursor-pointer"
               >
                 <Printer className="w-3.5 h-3.5" />
                 Cetak / PDF
@@ -842,6 +935,15 @@ export function PlacementPanel({ onOpenControlCard, onEditVehicle }: PlacementPa
                                 {item.displayLoc}
                               </span>
                               <span className="text-[10px] text-slate-500">{item.group}</span>
+                              {item.loanInfo.isLoaned && (
+                                <div className="mt-0.5">
+                                  <ActiveLoanBadge
+                                    label={item.loanInfo.loanBadgeLabel}
+                                    dateLabel={item.loanInfo.loanDateLabel}
+                                    compact
+                                  />
+                                </div>
+                              )}
                               {(v.plannedLocation || v.placementRemarks) && (
                                 <span
                                   className={`mt-0.5 inline-flex items-center gap-1 w-fit px-1.5 py-0.5 rounded border text-[10px] font-medium ${
@@ -963,6 +1065,15 @@ export function PlacementPanel({ onOpenControlCard, onEditVehicle }: PlacementPa
                         <p className="text-slate-500">Lokasi Saat Ini</p>
                         <p className="font-medium text-slate-900">{item.displayLoc}</p>
                         <p className="text-[10px] text-slate-500">{item.group}</p>
+                        {item.loanInfo.isLoaned && (
+                          <div className="mt-1">
+                            <ActiveLoanBadge
+                              label={item.loanInfo.loanBadgeLabel}
+                              dateLabel={item.loanInfo.loanDateLabel}
+                              compact
+                            />
+                          </div>
+                        )}
                         {(v.plannedLocation || v.placementRemarks) && (
                           <div className="mt-1 space-y-0.5">
                             <span

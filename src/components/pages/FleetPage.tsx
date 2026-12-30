@@ -39,11 +39,12 @@ import {
 } from '../../utils/format';
 import { isAdminOrDev } from '../../utils/permissions';
 import { isPoolOrKaroseriLocation } from '../../utils/placement';
+import { getLoanDisplayInfo } from '../../utils/loanDisplay';
 import { CurrencyInput } from '../ui/CurrencyInput';
 import { ImageUploadField } from '../ui/ImageUploadField';
 import { SearchableSelect } from '../ui/SearchableSelect';
 import { StatusBadge } from '../ui/StatusBadge';
-import { AvailabilityBadge, SpareKeyBadge } from '../ui/UnitBadges';
+import { ActiveLoanBadge, AvailabilityBadge, SpareKeyBadge } from '../ui/UnitBadges';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { VehicleControlCardModal } from '../fleet/VehicleControlCardModal';
 import { VehicleLoansPanel } from '../fleet/VehicleLoansPanel';
@@ -266,13 +267,16 @@ export function FleetPage() {
     () =>
       db.vehicles
         .filter((v) => v.availabilityStatus !== 'Nonaktif')
-        .map((v) => ({
-          value: v.id,
-          label: `${v.unitCode} · ${v.plateNumber}`,
-          subtitle: `${v.brandModel} · ${v.assignedUnit}`,
-          keywords: `${v.oldPlateNumber ?? ''} ${v.type} ${v.ownerEntity ?? ''} ${v.assetHolder ?? ''} ${v.availabilityStatus} ${v.spareKeyState} ${v.year}`,
-        })),
-    [db.vehicles]
+        .map((v) => {
+          const loanInfo = getLoanDisplayInfo(v, db.vehicleLoans);
+          return {
+            value: v.id,
+            label: `${v.unitCode} · ${v.plateNumber}`,
+            subtitle: `${v.brandModel} · ${loanInfo.permanentLocation}`,
+            keywords: `${v.oldPlateNumber ?? ''} ${v.type} ${v.ownerEntity ?? ''} ${v.assetHolder ?? ''} ${v.availabilityStatus} ${v.spareKeyState} ${v.year} ${loanInfo.isLoaned ? loanInfo.loanBadgeLabel : ''}`,
+          };
+        }),
+    [db.vehicles, db.vehicleLoans]
   );
 
   const activeVehicleCount = useMemo(
@@ -289,9 +293,10 @@ export function FleetPage() {
     return db.vehicles.filter((v) => {
       if (unitStatusFilter === 'active' && v.availabilityStatus === 'Nonaktif') return false;
       if (unitStatusFilter === 'inactive' && v.availabilityStatus !== 'Nonaktif') return false;
+      const loanInfo = getLoanDisplayInfo(v, db.vehicleLoans);
       const matchesQuery =
         !q ||
-        `${v.unitCode} ${v.plateNumber} ${v.oldPlateNumber ?? ''} ${v.brandModel} ${v.type} ${v.bodyType ?? ''} ${v.ownerEntity ?? ''} ${v.assetHolder ?? ''} ${v.bpkbNumber ?? ''} ${v.assignedUnit} ${v.availabilityStatus} ${v.spareKeyState}`
+        `${v.unitCode} ${v.plateNumber} ${v.oldPlateNumber ?? ''} ${v.brandModel} ${v.type} ${v.bodyType ?? ''} ${v.ownerEntity ?? ''} ${v.assetHolder ?? ''} ${v.bpkbNumber ?? ''} ${loanInfo.permanentLocation} ${loanInfo.isLoaned ? loanInfo.loanBadgeLabel : ''} ${v.availabilityStatus} ${v.spareKeyState}`
           .toLowerCase()
           .includes(q);
       if (!matchesQuery) return false;
@@ -309,7 +314,7 @@ export function FleetPage() {
       }
       return true;
     });
-  }, [db.vehicles, db.settings.reminderDaysStnk, searchQuery, dueFilter, unitStatusFilter]);
+  }, [db.vehicles, db.vehicleLoans, db.settings.reminderDaysStnk, searchQuery, dueFilter, unitStatusFilter]);
 
   const selectedVehicle = useMemo(
     () => db.vehicles.find((v) => v.id === selectedVehicleId) ?? filteredVehicles[0] ?? null,
@@ -627,6 +632,7 @@ export function FleetPage() {
                   const counts = hrgaService.getVehicleHistoryCounts(db, v.id);
                   const hasHistory = counts.totalCount > 0;
                   const historyBreakdown = hrgaService.formatVehicleHistoryBreakdown(counts);
+                  const loanInfo = getLoanDisplayInfo(v, db.vehicleLoans);
                   return (
                     <div
                       key={v.id}
@@ -656,12 +662,15 @@ export function FleetPage() {
                             </p>
                           )}
                           <p className="text-sm text-slate-700 truncate mt-0.5">{v.brandModel}</p>
-                          {(isPoolOrKaroseriLocation(v.assignedUnit) || v.plannedLocation) &&
+                          <p className="text-[11px] text-slate-500 truncate mt-0.5">
+                            Lokasi: <span className="font-medium text-slate-700">{loanInfo.permanentLocation}</span>
+                          </p>
+                          {(isPoolOrKaroseriLocation(loanInfo.permanentLocation) || v.plannedLocation) &&
                             (v.plannedLocation || v.placementRemarks) && (
                               <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px]">
                                 <span
                                   className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border font-medium ${
-                                    isPoolOrKaroseriLocation(v.assignedUnit)
+                                    isPoolOrKaroseriLocation(loanInfo.permanentLocation)
                                       ? 'bg-amber-50 text-amber-900 border-amber-200'
                                       : 'bg-slate-100 text-slate-700 border-slate-200'
                                   }`}
@@ -688,6 +697,13 @@ export function FleetPage() {
 
                       <div className="mt-2 flex flex-wrap items-center gap-2">
                         <AvailabilityBadge status={v.availabilityStatus} />
+                        {loanInfo.isLoaned && (
+                          <ActiveLoanBadge
+                            label={loanInfo.loanBadgeLabel}
+                            dateLabel={loanInfo.loanDateLabel}
+                            compact
+                          />
+                        )}
                         <span
                           className={`text-xs ${
                             stnkDays < 0
@@ -838,6 +854,9 @@ export function FleetPage() {
           {/* Selected Unit Detail & Logs */}
           <div className="xl:col-span-7 space-y-5">
             {selectedVehicle ? (
+              (() => {
+                const selectedLoanInfo = getLoanDisplayInfo(selectedVehicle, db.vehicleLoans);
+                return (
               <>
                 <div className="bg-white border border-slate-200 rounded-md p-5">
                   <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 pb-4 border-b border-slate-200">
@@ -847,7 +866,9 @@ export function FleetPage() {
                         {selectedVehicle.bodyType ? ` (${selectedVehicle.bodyType})` : ''} · Tahun{' '}
                         {selectedVehicle.year}
                         {selectedVehicle.color ? ` · ${selectedVehicle.color}` : ''} ·{' '}
-                        {selectedVehicle.assignedUnit}
+                        <span className="font-medium text-slate-700">
+                          {selectedLoanInfo.permanentLocation}
+                        </span>
                       </p>
                       <h3 className="text-lg font-bold text-slate-900 mt-1 flex flex-wrap items-center gap-2">
                         <span className="inline-flex items-center px-2 py-0.5 rounded bg-slate-900 text-white font-mono text-xs font-semibold">
@@ -865,6 +886,12 @@ export function FleetPage() {
                       )}
                       <div className="mt-2 flex flex-wrap items-center gap-2">
                         <AvailabilityBadge status={selectedVehicle.availabilityStatus} />
+                        {selectedLoanInfo.isLoaned && (
+                          <ActiveLoanBadge
+                            label={selectedLoanInfo.loanBadgeLabel}
+                            dateLabel={selectedLoanInfo.loanDateLabel}
+                          />
+                        )}
                         <span className="inline-flex items-center gap-1 text-xs text-slate-600">
                           Kunci Cadangan: <SpareKeyBadge state={selectedVehicle.spareKeyState} />
                         </span>
@@ -1412,6 +1439,8 @@ export function FleetPage() {
                   </div>
                 )}
               </>
+                );
+              })()
             ) : (
               <div className="bg-white border border-slate-200 rounded-md p-10 text-center text-sm text-slate-500">
                 Pilih salah satu unit kendaraan untuk melihat detail.

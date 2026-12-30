@@ -3,6 +3,7 @@ import type { HrgaDatabase } from '../types/hrga';
 import { getTodayIsoDate } from '../utils/format';
 import { resolveAppName, resolveOrgName } from '../utils/branding';
 import { formatServiceItemsForExcel } from '../utils/serviceItems';
+import { getLoanDisplayInfo } from '../utils/loanDisplay';
 
 export interface ExcelExportMeta {
   dataSourceLabel: string;
@@ -95,6 +96,8 @@ export function exportDatabaseToXlsx(
     'Remarks Penempatan',
     'Tgl Mulai Penempatan',
     'Status Penempatan',
+    'Status Peminjaman Aktif',
+    'Tgl Keluar / Kembali Pinjam',
     'Wajib KIR',
     'No. Uji KIR',
     'Tgl Uji KIR Terakhir',
@@ -103,44 +106,49 @@ export function exportDatabaseToXlsx(
     'Lampiran Buku KIR',
     'Catatan',
   ];
-  const vehicleRows = db.vehicles.map((v) => [
-    v.id,
-    v.unitCode,
-    v.plateNumber,
-    v.oldPlateNumber ?? '',
-    v.brandModel,
-    v.type,
-    v.bodyType ?? '',
-    v.year,
-    v.color ?? '',
-    v.chassisNumber ?? '',
-    v.engineNumber ?? '',
-    v.ownerEntity ?? '',
-    v.assetHolder ?? '',
-    v.bpkbNumber ?? '',
-    v.bpkbLocation ?? '',
-    v.karoseriNotes ?? '',
-    v.stnkDueDate,
-    v.plate5YearDueDate,
-    v.lastOdometerKm,
-    v.availabilityStatus,
-    v.spareKeyState,
-    v.spareKeyLocation,
-    v.spareKeyLastChecked ?? '',
-    v.spareKeyCheckedBy ?? '',
-    v.assignedUnit,
-    v.plannedLocation ?? '',
-    v.placementRemarks ?? '',
-    v.placementStartDate ?? '',
-    v.placementStatus ?? '',
-    boolId(v.kirRequired),
-    v.kirNumber ?? '',
-    v.kirLastTestDate ?? '',
-    v.kirExpiryDate ?? '',
-    v.kirCost ?? 0,
-    safeAttachmentLabel(v.kirPhotoDataUrl, v.kirPhotoName),
-    v.notes ?? '',
-  ]);
+  const vehicleRows = db.vehicles.map((v) => {
+    const loanInfo = getLoanDisplayInfo(v, db.vehicleLoans);
+    return [
+      v.id,
+      v.unitCode,
+      v.plateNumber,
+      v.oldPlateNumber ?? '',
+      v.brandModel,
+      v.type,
+      v.bodyType ?? '',
+      v.year,
+      v.color ?? '',
+      v.chassisNumber ?? '',
+      v.engineNumber ?? '',
+      v.ownerEntity ?? '',
+      v.assetHolder ?? '',
+      v.bpkbNumber ?? '',
+      v.bpkbLocation ?? '',
+      v.karoseriNotes ?? '',
+      v.stnkDueDate,
+      v.plate5YearDueDate,
+      v.lastOdometerKm,
+      v.availabilityStatus,
+      v.spareKeyState,
+      v.spareKeyLocation,
+      v.spareKeyLastChecked ?? '',
+      v.spareKeyCheckedBy ?? '',
+      loanInfo.permanentLocation,
+      v.plannedLocation ?? '',
+      v.placementRemarks ?? '',
+      v.placementStartDate ?? '',
+      v.placementStatus ?? '',
+      loanInfo.isLoaned ? loanInfo.loanBadgeLabel : '-',
+      loanInfo.isLoaned ? loanInfo.loanDateLabel ?? '-' : '-',
+      boolId(v.kirRequired),
+      v.kirNumber ?? '',
+      v.kirLastTestDate ?? '',
+      v.kirExpiryDate ?? '',
+      v.kirCost ?? 0,
+      safeAttachmentLabel(v.kirPhotoDataUrl, v.kirPhotoName),
+      v.notes ?? '',
+    ];
+  });
 
   // 2. Vehicle Tax & KIR Records
   const taxHeaders = [
