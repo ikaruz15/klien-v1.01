@@ -1,4 +1,5 @@
-import { Plus, Trash2, Wrench } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowUpDown, Plus, Trash2, Wrench } from 'lucide-react';
 import type { ServiceItemUnit, ServiceLineItem } from '../../types/hrga';
 import { formatRupiah } from '../../utils/format';
 import {
@@ -31,15 +32,70 @@ export function ServiceItemsEditor({
   manualTotal,
   onManualTotalChange,
 }: ServiceItemsEditorProps) {
+  const [viewOrder, setViewOrder] = useState<'newest_first' | 'nota_order'>('newest_first');
+  const [latestAddedId, setLatestAddedId] = useState<string | null>(null);
+  const pendingFocusIdRef = useRef<string | null>(null);
+  const desktopNameRefs = useRef<Map<string, HTMLInputElement | null>>(new Map());
+  const mobileNameRefs = useRef<Map<string, HTMLInputElement | null>>(new Map());
+
   const itemsSubtotal = sumServiceItems(items);
   const autoGrandTotal = Math.max(0, itemsSubtotal + (Number(additionalCost) || 0));
   const displayedGrandTotal = useManualTotal ? Math.max(0, manualTotal) : autoGrandTotal;
 
+  const displayedItems = useMemo(
+    () => (viewOrder === 'nota_order' ? [...items].reverse() : items),
+    [items, viewOrder]
+  );
+
+  // Clear latestAddedId highlight if that row is deleted
+  useEffect(() => {
+    if (latestAddedId && !items.some((i) => i.id === latestAddedId)) {
+      setLatestAddedId(null);
+    }
+  }, [items, latestAddedId]);
+
+  // Auto-focus the newly added item's "Nama Sparepart / Pekerjaan" input on desktop or mobile
+  useEffect(() => {
+    const targetId = pendingFocusIdRef.current;
+    if (!targetId) return;
+    if (!items.some((row) => row.id === targetId)) return;
+
+    const rafId = window.requestAnimationFrame(() => {
+      const isDesktop =
+        typeof window.matchMedia === 'function'
+          ? window.matchMedia('(min-width: 1024px)').matches
+          : window.innerWidth >= 1024;
+      const inputEl = isDesktop
+        ? desktopNameRefs.current.get(targetId)
+        : mobileNameRefs.current.get(targetId);
+
+      if (inputEl) {
+        inputEl.focus({ preventScroll: true });
+        inputEl.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      }
+      pendingFocusIdRef.current = null;
+    });
+
+    return () => window.cancelAnimationFrame(rafId);
+  }, [items, viewOrder]);
+
   function handleAddRow() {
-    onChange([...items, createEmptyServiceItem()]);
+    const newItem = createEmptyServiceItem();
+    pendingFocusIdRef.current = newItem.id;
+    setLatestAddedId(newItem.id);
+    // Guarantee the newly added item appears right at the top under the header
+    if (viewOrder !== 'newest_first') {
+      setViewOrder('newest_first');
+    }
+    onChange([newItem, ...items]);
   }
 
   function handleRemoveRow(id: string) {
+    desktopNameRefs.current.delete(id);
+    mobileNameRefs.current.delete(id);
+    if (latestAddedId === id) {
+      setLatestAddedId(null);
+    }
     onChange(items.filter((row) => row.id !== id));
   }
 
@@ -72,14 +128,31 @@ export function ServiceItemsEditor({
             </p>
           </div>
         </div>
-        <button
-          type="button"
-          onClick={handleAddRow}
-          className="h-8 px-3 rounded-md bg-blue-800 hover:bg-blue-900 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-        >
-          <Plus className="w-3.5 h-3.5" />
-          Tambah Item Sparepart/Jasa
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {items.length > 1 && (
+            <button
+              type="button"
+              onClick={() =>
+                setViewOrder((prev) => (prev === 'newest_first' ? 'nota_order' : 'newest_first'))
+              }
+              title="Ubah urutan tampilan daftar item (tidak mengubah data tersimpan atau total)"
+              className="h-8 px-2.5 rounded-md border border-slate-300 bg-white hover:bg-slate-100 text-[11px] font-medium text-slate-700 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            >
+              <ArrowUpDown className="w-3 h-3 shrink-0" />
+              {viewOrder === 'newest_first'
+                ? 'Urutan: Terbaru di atas'
+                : 'Urutan: Urutan nota'}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={handleAddRow}
+            className="h-8 px-3 rounded-md bg-blue-800 hover:bg-blue-900 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            Tambah Item Sparepart/Jasa
+          </button>
+        </div>
       </div>
 
       {items.length === 0 ? (
@@ -107,16 +180,36 @@ export function ServiceItemsEditor({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200">
-                {items.map((item, idx) => (
-                  <tr key={item.id} className="align-top hover:bg-slate-50/40">
-                    <td className="py-2.5 px-3 font-mono text-slate-500">{idx + 1}</td>
+                {displayedItems.map((item, idx) => {
+                  const isNewest = item.id === latestAddedId;
+                  return (
+                  <tr
+                    key={item.id}
+                    className={`align-top transition-colors ${
+                      isNewest ? 'bg-blue-50/40 hover:bg-blue-50/60' : 'hover:bg-slate-50/40'
+                    }`}
+                  >
+                    <td className="py-2.5 px-3 font-mono text-slate-500 whitespace-nowrap">
+                      <div className="flex flex-col items-start gap-0.5">
+                        <span>{idx + 1}</span>
+                        {isNewest && (
+                          <span className="inline-flex px-1 py-0.5 rounded bg-blue-100 text-blue-800 text-[9px] font-sans font-semibold leading-none">
+                            Baru
+                          </span>
+                        )}
+                      </div>
+                    </td>
                     <td className="py-2 px-2">
                       <input
+                        ref={(el) => {
+                          if (el) desktopNameRefs.current.set(item.id, el);
+                          else desktopNameRefs.current.delete(item.id);
+                        }}
                         type="text"
                         value={item.name}
                         onChange={(e) => handleUpdateRow(item.id, { name: e.target.value })}
                         placeholder="Mis. Oli Mesin / Jasa Servis"
-                        className="w-full h-9 px-2.5 rounded border border-slate-300 bg-white text-xs text-slate-900 placeholder:text-slate-400"
+                        className="w-full h-9 px-2.5 rounded border border-slate-300 bg-white text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600/30 focus:border-blue-600"
                       />
                     </td>
                     <td className="py-2 px-2">
@@ -181,19 +274,34 @@ export function ServiceItemsEditor({
                       </button>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>
 
           {/* Mobile / Tablet card list */}
           <div className="lg:hidden divide-y divide-slate-200">
-            {items.map((item, idx) => (
-              <div key={item.id} className="p-3.5 space-y-2.5">
+            {displayedItems.map((item, idx) => {
+              const isNewest = item.id === latestAddedId;
+              return (
+              <div
+                key={item.id}
+                className={`p-3.5 space-y-2.5 transition-colors ${
+                  isNewest ? 'bg-blue-50/40' : 'bg-white'
+                }`}
+              >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-semibold text-slate-500">
-                    Item #{idx + 1}
-                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[11px] font-semibold text-slate-500">
+                      Item #{idx + 1}
+                    </span>
+                    {isNewest && (
+                      <span className="inline-flex px-1.5 py-0.5 rounded bg-blue-100 text-blue-800 text-[10px] font-semibold leading-none">
+                        Item Baru
+                      </span>
+                    )}
+                  </div>
                   <button
                     type="button"
                     onClick={() => handleRemoveRow(item.id)}
@@ -208,11 +316,15 @@ export function ServiceItemsEditor({
                     Nama Sparepart / Pekerjaan *
                   </label>
                   <input
+                    ref={(el) => {
+                      if (el) mobileNameRefs.current.set(item.id, el);
+                      else mobileNameRefs.current.delete(item.id);
+                    }}
                     type="text"
                     value={item.name}
                     onChange={(e) => handleUpdateRow(item.id, { name: e.target.value })}
                     placeholder="Mis. Oli Mesin / Filter Oli / Jasa Servis"
-                    className="w-full h-10 px-3 rounded border border-slate-300 bg-white text-sm text-slate-900"
+                    className="w-full h-10 px-3 rounded border border-slate-300 bg-white text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600/30 focus:border-blue-600"
                   />
                 </div>
                 <div>
@@ -281,7 +393,8 @@ export function ServiceItemsEditor({
                   </div>
                 </div>
               </div>
-            ))}
+              );
+            })}
           </div>
         </>
       )}

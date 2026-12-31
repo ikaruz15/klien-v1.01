@@ -1,6 +1,20 @@
 import type { ServiceItemUnit, ServiceLineItem } from '../types/hrga';
 import { generateId } from './format';
 
+let itemIdSeq = 0;
+
+/**
+ * Generates a collision-proof unique ID for service line items so React keys
+ * stay stable when prepending or deleting rows rapidly.
+ */
+export function createServiceItemId(prefix = 'ITM'): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `${prefix}-${crypto.randomUUID()}`;
+  }
+  itemIdSeq += 1;
+  return `${generateId(prefix)}-${itemIdSeq}`;
+}
+
 export const SERVICE_ITEM_UNITS: ServiceItemUnit[] = [
   'pcs',
   'liter',
@@ -41,7 +55,7 @@ export function createEmptyServiceItem(
   const qty = partial?.qty ?? 1;
   const unitPrice = partial?.unitPrice ?? 0;
   return {
-    id: generateId('ITM'),
+    id: createServiceItemId('ITM'),
     name: partial?.name ?? '',
     brandType: partial?.brandType,
     qty,
@@ -79,7 +93,7 @@ export function normalizeServiceItem(raw: unknown, fallbackIdx = 0): ServiceLine
   const idRaw = String(obj.id ?? '').trim();
 
   return {
-    id: idRaw || generateId(`ITM${fallbackIdx + 1}`),
+    id: idRaw || createServiceItemId(`ITM${fallbackIdx + 1}`),
     name,
     brandType: brandRaw || undefined,
     qty,
@@ -225,7 +239,7 @@ export function parseServiceItemsFromExcel(raw: string): ServiceLineItem[] {
 
     if (!name) return;
     items.push({
-      id: generateId(`IMPITM${idx + 1}`),
+      id: createServiceItemId(`IMPITM${idx + 1}`),
       name,
       brandType: brandType || undefined,
       qty: qty > 0 ? qty : 1,
