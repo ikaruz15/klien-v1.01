@@ -44,7 +44,8 @@ import {
   type ParsedImportRow,
 } from '../services/importExportService';
 import { generateId, getTodayIsoDate } from '../utils/format';
-import { getRoleLabel, isAdminOrDev } from '../utils/permissions';
+import { getRoleLabel, isAdminOrDev, isDeveloper } from '../utils/permissions';
+import { deleteFleetLogItemsEntry, saveFleetLogItemsEntry } from '../utils/fleetExtrasCache';
 import { normalizeLocationToken } from '../utils/placement';
 import { isDemoMode } from '../utils/appConfig';
 import {
@@ -1766,6 +1767,16 @@ export function HrgaProvider({ children }: { children: ReactNode }) {
   const updateFleetLog = useCallback(
     (log: FleetLog): boolean => {
       const existing = db.fleetLogs.find((item) => item.id === log.id);
+      const isServiceTx =
+        (existing ? existing.recordType : log.recordType) !== 'Inspeksi Rutin';
+      if (isServiceTx && !isDeveloper(role)) {
+        notify(
+          'error',
+          'Akses ditolak',
+          'Hanya role Developer yang diizinkan mengedit transaksi servis.'
+        );
+        return false;
+      }
       if (existing) {
         const perm = hrgaService.canEditRecord(existing.status, role);
         if (!perm.allowed) {
@@ -1787,7 +1798,7 @@ export function HrgaProvider({ children }: { children: ReactNode }) {
         documentStatus,
         updatedAt: now,
         updatedBy: actorName,
-        ...(log.status === 'Selesai / Disetujui' && !log.approvedBy
+        ...(documentStatus === 'Selesai (PP & History)' && !log.approvedBy
           ? { approvedBy: actorName, approvedAt: now }
           : {}),
       };
@@ -1795,7 +1806,14 @@ export function HrgaProvider({ children }: { children: ReactNode }) {
         ...prev,
         fleetLogs: prev.fleetLogs.map((l) => (l.id === updated.id ? updated : l)),
       }));
-      if (ok) notify('success', 'Catatan armada diperbarui');
+      if (ok) {
+        saveFleetLogItemsEntry(updated.id, {
+          serviceItems: updated.serviceItems,
+          additionalCost: updated.additionalCost,
+          useManualTotal: updated.useManualTotal,
+        });
+        notify('success', 'Transaksi servis diperbarui', 'Data dan rekap biaya unit telah diperbarui.');
+      }
       return ok;
     },
     [actorName, db.fleetLogs, notify, persist, role]
@@ -1886,6 +1904,14 @@ export function HrgaProvider({ children }: { children: ReactNode }) {
     (id: string): boolean => {
       const target = db.fleetLogs.find((l) => l.id === id);
       if (!target) return false;
+      if (target.recordType !== 'Inspeksi Rutin' && !isDeveloper(role)) {
+        notify(
+          'error',
+          'Akses ditolak',
+          'Hanya role Developer yang diizinkan menghapus transaksi servis.'
+        );
+        return false;
+      }
       const perm = hrgaService.canDeleteRecord(target.status, role);
       if (!perm.allowed) {
         notify('error', 'Penghapusan dikunci', perm.reason);
@@ -1895,7 +1921,10 @@ export function HrgaProvider({ children }: { children: ReactNode }) {
         ...prev,
         fleetLogs: prev.fleetLogs.filter((l) => l.id !== id),
       }));
-      if (ok) notify('success', 'Catatan armada dihapus');
+      if (ok) {
+        deleteFleetLogItemsEntry(id);
+        notify('success', 'Catatan armada dihapus', 'Cache lokal dan rekap biaya unit telah diperbarui.');
+      }
       return ok;
     },
     [db.fleetLogs, notify, persist, role]

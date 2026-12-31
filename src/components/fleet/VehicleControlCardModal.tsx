@@ -9,12 +9,14 @@ import {
   ClipboardCheck,
   Image as ImageIcon,
   KeyRound,
+  Pencil,
   Printer,
+  Trash2,
   Wrench,
   X,
 } from 'lucide-react';
 import { useHrga } from '../../context/HrgaContext';
-import type { ServiceDocumentStatus, ServiceLineItem, Vehicle } from '../../types/hrga';
+import type { FleetLog, ServiceDocumentStatus, ServiceLineItem, Vehicle } from '../../types/hrga';
 import type { ControlCardMode } from '../../utils/sessionState';
 import {
   daysUntil,
@@ -34,7 +36,10 @@ import { StatusBadge } from '../ui/StatusBadge';
 import { resolveAppName, resolveOrgName } from '../../utils/branding';
 import { getFieldAuditPhotos } from '../../utils/fieldAuditPhotos';
 import { getLoanDisplayInfo } from '../../utils/loanDisplay';
+import { isDeveloper } from '../../utils/permissions';
+import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { ServiceItemsBreakdown } from './ServiceItemsBreakdown';
+import { ServiceLogEditModal } from './ServiceLogEditModal';
 
 type GeneralTimelineFilter = 'all' | 'loan' | 'inspection' | 'fieldAudit' | 'key';
 type ServiceDocFilter = 'all' | ServiceDocumentStatus | 'Budget Pajak';
@@ -72,6 +77,7 @@ interface TimelineEntry {
   secondaryPhotoUrl?: string;
   secondaryPhotoTitle?: string;
   photos?: Array<{ id: string; url: string; title: string; caption?: string }>;
+  rawFleetLog?: FleetLog;
 }
 
 interface VehicleControlCardModalProps {
@@ -87,11 +93,14 @@ export function VehicleControlCardModal({
   onModeChange,
   onClose,
 }: VehicleControlCardModalProps) {
-  const { db } = useHrga();
+  const { db, role, deleteFleetLog } = useHrga();
+  const isDev = isDeveloper(role);
   const [generalFilter, setGeneralFilter] = useState<GeneralTimelineFilter>('all');
   const [serviceFilter, setServiceFilter] = useState<ServiceCategoryFilter>('all');
   const [docStatusFilter, setDocStatusFilter] = useState<ServiceDocFilter>('all');
   const [yearFilter, setYearFilter] = useState<string>('all');
+  const [editingServiceLog, setEditingServiceLog] = useState<FleetLog | null>(null);
+  const [deleteTargetLog, setDeleteTargetLog] = useState<FleetLog | null>(null);
   const [previewGallery, setPreviewGallery] = useState<{
     items: Array<{ url: string; title: string; caption?: string }>;
     index: number;
@@ -101,7 +110,9 @@ export function VehicleControlCardModal({
     if (!vehicle) return;
     function onKeyDown(e: KeyboardEvent) {
       if (e.key === 'Escape') {
-        if (previewGallery) setPreviewGallery(null);
+        if (deleteTargetLog) setDeleteTargetLog(null);
+        else if (editingServiceLog) setEditingServiceLog(null);
+        else if (previewGallery) setPreviewGallery(null);
         else onClose();
       } else if (previewGallery && previewGallery.items.length > 1) {
         if (e.key === 'ArrowLeft') {
@@ -119,7 +130,7 @@ export function VehicleControlCardModal({
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [vehicle, onClose, previewGallery]);
+  }, [vehicle, onClose, previewGallery, editingServiceLog, deleteTargetLog]);
 
   // Tax records linked to this vehicle
   const linkedTaxRecords = useMemo(() => {
@@ -293,6 +304,7 @@ export function VehicleControlCardModal({
           statusLabel: l.status,
           photoUrl: l.photoDataUrl,
           photoTitle: l.photoName ?? `Nota ${vehicle.plateNumber} (${l.date})`,
+          rawFleetLog: l,
         };
       });
 
@@ -1205,6 +1217,34 @@ export function VehicleControlCardModal({
                               Foto Pengembalian
                             </button>
                           )}
+                          {isDev && mode === 'service' && entry.kind === 'service' && entry.rawFleetLog && (
+                            <div className="inline-flex items-center gap-1.5 ml-auto print-hidden">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (!isDeveloper(role)) return;
+                                  setEditingServiceLog(entry.rawFleetLog!);
+                                }}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded border border-amber-300 bg-white hover:bg-amber-50 text-amber-900 text-[11px] font-medium cursor-pointer"
+                                title={`Edit transaksi servis ${entry.rawFleetLog.id}`}
+                              >
+                                <Pencil className="w-3 h-3" />
+                                Edit
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (!isDeveloper(role)) return;
+                                  setDeleteTargetLog(entry.rawFleetLog!);
+                                }}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded border border-red-200 bg-white hover:bg-red-50 text-red-700 text-[11px] font-medium cursor-pointer"
+                                title={`Hapus transaksi servis ${entry.rawFleetLog.id}`}
+                              >
+                                <Trash2 className="w-3 h-3" />
+                                Hapus
+                              </button>
+                            </div>
+                          )}
                         </div>
                       </div>
 
@@ -1339,6 +1379,61 @@ export function VehicleControlCardModal({
           </div>
         );
       })()}
+
+      {isDev && (
+        <ServiceLogEditModal
+          log={editingServiceLog}
+          onClose={() => setEditingServiceLog(null)}
+        />
+      )}
+
+      {isDev && (
+        <ConfirmDialog
+          open={Boolean(deleteTargetLog)}
+          title="Hapus Transaksi Servis?"
+          description="Transaksi ini akan dihapus permanen dari riwayat servis, cache lokal, dan database public.fleet_logs. Rekap biaya Control Card unit akan langsung diperbarui."
+          confirmLabel="Ya, Hapus Permanen"
+          cancelLabel="Batal"
+          tone="danger"
+          zIndexClass="z-[60]"
+          onCancel={() => setDeleteTargetLog(null)}
+          onConfirm={() => {
+            if (deleteTargetLog && isDeveloper(role)) {
+              deleteFleetLog(deleteTargetLog.id);
+            }
+            setDeleteTargetLog(null);
+          }}
+        >
+          {deleteTargetLog && (
+            <div className="rounded-md border border-slate-200 bg-slate-50 p-3 text-xs space-y-1.5">
+              <div className="flex justify-between gap-3">
+                <span className="text-slate-500">Tanggal</span>
+                <span className="font-mono font-medium text-slate-900">
+                  {formatDateId(deleteTargetLog.date)}
+                </span>
+              </div>
+              <div className="flex justify-between gap-3">
+                <span className="text-slate-500">Unit</span>
+                <span className="font-mono font-semibold text-slate-900 text-right">
+                  {vehicle.unitCode} · {vehicle.plateNumber}
+                </span>
+              </div>
+              <div className="flex justify-between gap-3">
+                <span className="text-slate-500">Uraian</span>
+                <span className="text-slate-800 text-right truncate max-w-[220px]">
+                  {deleteTargetLog.workDescription || deleteTargetLog.workshop}
+                </span>
+              </div>
+              <div className="flex justify-between gap-3 pt-1.5 border-t border-slate-200">
+                <span className="font-medium text-slate-700">Total Biaya</span>
+                <span className="font-mono tabular-nums font-bold text-red-700">
+                  {formatRupiah(deleteTargetLog.cost)}
+                </span>
+              </div>
+            </div>
+          )}
+        </ConfirmDialog>
+      )}
     </div>
   );
 }

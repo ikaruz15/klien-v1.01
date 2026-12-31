@@ -1,11 +1,22 @@
 import { Fragment, useMemo, useState } from 'react';
-import { CheckCircle2, ChevronDown, ChevronUp, Package, Plus, Search } from 'lucide-react';
+import {
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Package,
+  Pencil,
+  Plus,
+  Search,
+  Trash2,
+} from 'lucide-react';
 import { useHrga } from '../../context/HrgaContext';
-import type { ServiceDocumentStatus } from '../../types/hrga';
+import type { FleetLog, ServiceDocumentStatus } from '../../types/hrga';
 import { formatDateId, formatNumberId, formatRupiah } from '../../utils/format';
-import { isAdminOrDev } from '../../utils/permissions';
+import { isAdminOrDev, isDeveloper } from '../../utils/permissions';
 import { getServiceItemsSearchText } from '../../utils/serviceItems';
+import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { ServiceItemsBreakdown } from './ServiceItemsBreakdown';
+import { ServiceLogEditModal } from './ServiceLogEditModal';
 
 interface ServiceHistoryPpPanelProps {
   onOpenControlCard: (vehicleId: string, mode: 'general' | 'service') => void;
@@ -16,13 +27,30 @@ export function ServiceHistoryPpPanel({
   onOpenControlCard,
   onOpenAddForm,
 }: ServiceHistoryPpPanelProps) {
-  const { db, role, updateFleetLogDocumentStatus } = useHrga();
+  const { db, role, updateFleetLogDocumentStatus, deleteFleetLog } = useHrga();
   const canApprove = isAdminOrDev(role);
+  const isDev = isDeveloper(role);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [docStatusFilter, setDocStatusFilter] = useState<'all' | ServiceDocumentStatus>('all');
   const [yearFilter, setYearFilter] = useState<string>('all');
   const [expandedRowIds, setExpandedRowIds] = useState<Set<string>>(() => new Set());
+  const [editingLog, setEditingLog] = useState<FleetLog | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<{
+    log: FleetLog;
+    unitLabel: string;
+    workLabel: string;
+  } | null>(null);
+
+  function handleOpenEdit(log: FleetLog) {
+    if (!isDeveloper(role)) return;
+    setEditingLog(log);
+  }
+
+  function handleOpenDelete(log: FleetLog, unitLabel: string, workLabel: string) {
+    if (!isDeveloper(role)) return;
+    setDeleteTarget({ log, unitLabel, workLabel });
+  }
 
   function toggleRowExpand(id: string) {
     setExpandedRowIds((prev) => {
@@ -178,7 +206,7 @@ export function ServiceHistoryPpPanel({
                     <th className="py-3 px-4 text-right">Biaya (Rp)</th>
                     <th className="py-3 px-4">Bengkel / Vendor</th>
                     <th className="py-3 px-4">Status Dokumen</th>
-                    {canApprove && <th className="py-3 px-4 text-right">Aksi</th>}
+                    {(canApprove || isDev) && <th className="py-3 px-4 text-right">Aksi</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200">
@@ -248,28 +276,64 @@ export function ServiceHistoryPpPanel({
                               {item.resolvedDocStatus}
                             </span>
                           </td>
-                          {canApprove && (
+                          {(canApprove || isDev) && (
                             <td className="py-3 px-4 text-right whitespace-nowrap">
-                              {item.resolvedDocStatus === 'PP Rencana' ? (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    updateFleetLogDocumentStatus(item.id, 'Selesai (PP & History)')
-                                  }
-                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-medium cursor-pointer"
-                                >
-                                  <CheckCircle2 className="w-3 h-3" />
-                                  Selesaikan
-                                </button>
-                              ) : (
-                                <span className="text-[11px] text-slate-400">Final</span>
-                              )}
+                              <div className="inline-flex items-center justify-end gap-1.5">
+                                {canApprove &&
+                                  (item.resolvedDocStatus === 'PP Rencana' ? (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        updateFleetLogDocumentStatus(
+                                          item.id,
+                                          'Selesai (PP & History)'
+                                        )
+                                      }
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-medium cursor-pointer"
+                                    >
+                                      <CheckCircle2 className="w-3 h-3" />
+                                      Selesaikan
+                                    </button>
+                                  ) : (
+                                    !isDev && <span className="text-[11px] text-slate-400">Final</span>
+                                  ))}
+                                {isDev && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleOpenEdit(item)}
+                                      title={`Edit transaksi servis ${item.id}`}
+                                      aria-label={`Edit transaksi servis ${item.id}`}
+                                      className="inline-flex items-center gap-1 px-2 py-1 rounded border border-amber-300 bg-white hover:bg-amber-50 text-amber-900 text-[11px] font-medium cursor-pointer"
+                                    >
+                                      <Pencil className="w-3 h-3" />
+                                      Edit
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleOpenDelete(
+                                          item,
+                                          `${item.resolvedUnitCode} · ${item.resolvedPlate}`,
+                                          item.resolvedWork
+                                        )
+                                      }
+                                      title={`Hapus transaksi servis ${item.id}`}
+                                      aria-label={`Hapus transaksi servis ${item.id}`}
+                                      className="inline-flex items-center gap-1 px-2 py-1 rounded border border-red-200 bg-white hover:bg-red-50 text-red-700 text-[11px] font-medium cursor-pointer"
+                                    >
+                                      <Trash2 className="w-3 h-3" />
+                                      Hapus
+                                    </button>
+                                  </>
+                                )}
+                              </div>
                             </td>
                           )}
                         </tr>
                         {hasItems && isExpanded && (
                           <tr className="bg-slate-50/60">
-                            <td colSpan={canApprove ? 11 : 10} className="py-3 px-6">
+                            <td colSpan={canApprove || isDev ? 11 : 10} className="py-3 px-6">
                               <ServiceItemsBreakdown
                                 items={item.serviceItems!}
                                 additionalCost={item.additionalCost}
@@ -332,22 +396,50 @@ export function ServiceHistoryPpPanel({
                       totalCost={item.cost}
                     />
                   )}
-                  <div className="flex items-center justify-between pt-1">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                     <span className="font-mono tabular-nums font-bold text-slate-900 text-sm">
                       {formatRupiah(item.cost)}
                     </span>
-                    {canApprove && item.resolvedDocStatus === 'PP Rencana' && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          updateFleetLogDocumentStatus(item.id, 'Selesai (PP & History)')
-                        }
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-700 text-white text-[11px] font-medium"
-                      >
-                        <CheckCircle2 className="w-3 h-3" />
-                        Tandai Selesai
-                      </button>
-                    )}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {canApprove && item.resolvedDocStatus === 'PP Rencana' && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateFleetLogDocumentStatus(item.id, 'Selesai (PP & History)')
+                          }
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-700 text-white text-[11px] font-medium cursor-pointer"
+                        >
+                          <CheckCircle2 className="w-3 h-3" />
+                          Tandai Selesai
+                        </button>
+                      )}
+                      {isDev && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => handleOpenEdit(item)}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded border border-amber-300 bg-white hover:bg-amber-50 text-amber-900 text-[11px] font-medium cursor-pointer"
+                          >
+                            <Pencil className="w-3 h-3" />
+                            Edit
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleOpenDelete(
+                                item,
+                                `${item.resolvedUnitCode} · ${item.resolvedPlate}`,
+                                item.resolvedWork
+                              )
+                            }
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded border border-red-200 bg-white hover:bg-red-50 text-red-700 text-[11px] font-medium cursor-pointer"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            Hapus
+                          </button>
+                        </>
+                      )}
+                    </div>
                   </div>
                 </div>
               ))}
@@ -355,6 +447,60 @@ export function ServiceHistoryPpPanel({
           </>
         )}
       </div>
+
+      {isDev && (
+        <ServiceLogEditModal
+          log={editingLog}
+          onClose={() => setEditingLog(null)}
+        />
+      )}
+
+      {isDev && (
+        <ConfirmDialog
+          open={Boolean(deleteTarget)}
+          title="Hapus Transaksi Servis?"
+          description="Transaksi ini akan dihapus permanen dari riwayat servis, cache lokal, dan database public.fleet_logs. Rekap biaya unit akan otomatis diperbarui."
+          confirmLabel="Ya, Hapus Permanen"
+          cancelLabel="Batal"
+          tone="danger"
+          onCancel={() => setDeleteTarget(null)}
+          onConfirm={() => {
+            if (deleteTarget && isDeveloper(role)) {
+              deleteFleetLog(deleteTarget.log.id);
+            }
+            setDeleteTarget(null);
+          }}
+        >
+          {deleteTarget && (
+            <div className="rounded-md border border-slate-200 bg-slate-50 p-3 text-xs space-y-1.5">
+              <div className="flex justify-between gap-3">
+                <span className="text-slate-500">Tanggal</span>
+                <span className="font-mono font-medium text-slate-900">
+                  {formatDateId(deleteTarget.log.date)}
+                </span>
+              </div>
+              <div className="flex justify-between gap-3">
+                <span className="text-slate-500">Unit</span>
+                <span className="font-mono font-semibold text-slate-900 text-right">
+                  {deleteTarget.unitLabel}
+                </span>
+              </div>
+              <div className="flex justify-between gap-3">
+                <span className="text-slate-500">Uraian</span>
+                <span className="text-slate-800 text-right truncate max-w-[220px]">
+                  {deleteTarget.workLabel}
+                </span>
+              </div>
+              <div className="flex justify-between gap-3 pt-1.5 border-t border-slate-200">
+                <span className="font-medium text-slate-700">Total Biaya</span>
+                <span className="font-mono tabular-nums font-bold text-red-700">
+                  {formatRupiah(deleteTarget.log.cost)}
+                </span>
+              </div>
+            </div>
+          )}
+        </ConfirmDialog>
+      )}
     </div>
   );
 }

@@ -37,7 +37,7 @@ import {
   getTodayIsoDate,
   isRecordLocked,
 } from '../../utils/format';
-import { isAdminOrDev } from '../../utils/permissions';
+import { isAdminOrDev, isDeveloper } from '../../utils/permissions';
 import { isPoolOrKaroseriLocation } from '../../utils/placement';
 import { getLoanDisplayInfo } from '../../utils/loanDisplay';
 import { CurrencyInput } from '../ui/CurrencyInput';
@@ -1260,7 +1260,10 @@ export function FleetPage() {
                     <div className="divide-y divide-slate-200">
                       {vehicleLogs.map((log) => {
                         const locked = isRecordLocked(log.status);
-                        const canDelete = !(locked && role === 'field');
+                        const isServiceTx = log.recordType !== 'Inspeksi Rutin';
+                        const canDelete = isServiceTx
+                          ? isDeveloper(role)
+                          : !(locked && role === 'field');
                         return (
                           <div key={log.id} className="px-5 py-4 space-y-2.5">
                             <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">

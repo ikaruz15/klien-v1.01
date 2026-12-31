@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { X } from 'lucide-react';
 
 interface ConfirmDialogProps {
@@ -7,6 +8,8 @@ interface ConfirmDialogProps {
   confirmLabel?: string;
   cancelLabel?: string;
   tone?: 'danger' | 'primary';
+  zIndexClass?: string;
+  children?: ReactNode;
   onConfirm: () => void;
   onCancel: () => void;
 }
@@ -18,6 +21,8 @@ export function ConfirmDialog({
   confirmLabel = 'Konfirmasi',
   cancelLabel = 'Batal',
   tone = 'primary',
+  zIndexClass = 'z-50',
+  children,
   onConfirm,
   onCancel,
 }: ConfirmDialogProps) {
@@ -25,7 +30,7 @@ export function ConfirmDialog({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4"
+      className={`fixed inset-0 ${zIndexClass} bg-slate-900/50 flex items-center justify-center p-4`}
       role="dialog"
       aria-modal="true"
       onClick={onCancel}
@@ -45,8 +50,9 @@ export function ConfirmDialog({
             <X className="w-4 h-4" />
           </button>
         </div>
-        <div className="px-5 py-4">
+        <div className="px-5 py-4 space-y-3">
           <p className="text-sm text-slate-600 leading-relaxed">{description}</p>
+          {children}
         </div>
         <div className="px-5 py-3 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2">
           <button
